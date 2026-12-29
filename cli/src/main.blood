@@ -1,0 +1,275 @@
+namespace bloodicom_cli
+
+const HELP: str = """
+Read, convert, change and clean DICOM files. Not for diagnosis.
+
+  info FILE                      what is in the file: size, compression, scale
+  tags FILE                      every header tag, one a line
+  png FILE OUT [options]         full-size picture
+  jpg FILE OUT [options]
+  set FILE OUT KEY=VALUE ...     change top-level tags; KEY= empties one, -KEY removes it
+  clean FILE OUT --key SECRET [--keep KEY] [--shift-days N] [KEY=VALUE ...]
+                                 remove the patient (PS3.15 Basic Profile). Text in the picture stays.
+  raw FILE OUT                   stored values as 16-bit little endian
+
+Picture options: --frame N (from 0), --window CENTER,WIDTH, --auto, --table N, --invert, --turn 0|90|180|270,
+  --flip, --overlays, --quality 1..100, --16 (PNG only)
+"""
+
+/// Why a command stopped: a sentence for the person who typed it.
+struct Wrong { why: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        if a.len() < 2 {
+            std.sys.Stdio.write_out(HELP) catch { _ => {} }
+            return if a.len() == 0 || a[0] == "help" || a[0] == "--help" { 0 } else { 2 }
+        }
+        run(a) catch {
+            e => {
+                std.sys.Stdio.eprintln("${a[1]}: ${e.why}")
+                return 1
+            },
+        }
+        0
+    }
+}
+
+priv fn wrong(b: bloodicom.Bad) -> Wrong { Wrong { why: b.message() } }
+
+priv fn save(path: str, move body: Vec<u8>) needs { std.sys.Fs } fails { Wrong } {
+    std.sys.Fs.write(path, body) catch { _ => fail Wrong { why: "could not write $path" } }
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(s) catch { _ => {} } }
+
+priv fn number(s: str) -> f64 fails { Wrong } { std.num.parse_f64(s) catch { _ => fail Wrong { why: "not a number: $s" } } }
+
+/// A whole number within limits.
+priv fn count(s: str, lo: f64, hi: f64, name: str) -> i64 fails { Wrong } {
+    let x = number(s)?
+    if x != std.f64.floor(x) || x < lo || x > hi { fail Wrong { why: "$name must be a whole number from ${lo.to_i64()} to ${hi.to_i64()}, not $s" } }
+    x.to_i64()
+}
+
+/// The rest of the command line.
+struct Options {
+    frame: u64 = 0
+    voi: Option<bloodicom.Voi> = .None
+    auto: bool = false
+    invert: bool = false
+    turn: u64 = 0
+    flip: bool = false
+    overlays: bool = false
+    quality: u64 = 90
+    deep: bool = false
+    key: Vec<u8> = []
+    keep: Vec<u32> = []
+    shift: Option<i64> = .None
+    edits: Vec<bloodicom.Edit> = []
+}
+
+priv fn need_tag(s: str) -> u32 fails { Wrong } {
+    let .Some(t) = bloodicom.tag_of(std.bytes.of_str(s)) else { fail Wrong { why: "no such tag: $s" } }
+    t
+}
+
+priv fn options(a: Vec<str>, from: u64) -> Options fails { Wrong } {
+    let o = Options {}
+    let i = from
+    while i < a.len() {
+        let k = a[i].clone()
+        let takes = k == "--frame" || k == "--window" || k == "--table" || k == "--turn" || k == "--quality" || k == "--key" || k == "--keep" || k == "--shift-days"
+        let v = ""
+        if takes {
+            i += 1
+            if i >= a.len() { fail Wrong { why: "$k needs a value" } }
+            v = a[i].clone()
+        }
+        if k == "--frame" {
+            o.frame = count(v, 0.0, 999999.0, k)?.to_u64()
+        } else if k == "--window" {
+            let c = v.split(",")
+            if c.len() != 2 { fail Wrong { why: "write --window CENTER,WIDTH" } }
+            let w = number(c[1])?
+            if !(w > 0.0) { fail Wrong { why: "the width of a window must be above 0" } }
+            o.voi = .Some(bloodicom.Voi { center: number(c[0])?, width: w })
+        } else if k == "--table" {
+            o.voi = .Some(bloodicom.Voi { table: count(v, 1.0, 99.0, k)?.to_u64() })
+        } else if k == "--turn" {
+            let t = count(v, -360.0, 360.0, k)?
+            if t % 90 != 0 { fail Wrong { why: "--turn must be 0, 90, 180 or 270" } }
+            o.turn = (((t / 90) % 4 + 4) % 4).to_u64()
+        } else if k == "--quality" {
+            o.quality = count(v, 1.0, 100.0, k)?.to_u64()
+        } else if k == "--key" {
+            o.key = std.bytes.of_str(v)
+        } else if k == "--keep" {
+            o.keep.push(need_tag(v)?)
+        } else if k == "--shift-days" {
+            o.shift = .Some(count(v, -100000.0, 100000.0, k)?)
+        } else if k == "--auto" {
+            o.auto = true
+        } else if k == "--invert" {
+            o.invert = true
+        } else if k == "--flip" {
+            o.flip = true
+        } else if k == "--overlays" {
+            o.overlays = true
+        } else if k == "--16" {
+            o.deep = true
+        } else if k.contains("=") && !k.starts_with("--") {
+            let at = k.find("=") catch { _ => 0 }
+            o.edits.push(bloodicom.Edit { tag: need_tag(k[0..at])?, value: std.bytes.of_str(k[at + 1..k.len()]) })
+        } else if k.starts_with("-") && !k.starts_with("--") && k.len() > 1 {
+            o.edits.push(bloodicom.Edit { tag: need_tag(k[1..k.len()])?, drop: true })
+        } else {
+            fail Wrong { why: "unknown option: $k" }
+        }
+        i += 1
+    }
+    o
+}
+
+priv fn hex(v: u32, n: u32) -> str {
+    let o = std.bytes.Bytes.new()
+    for k in 0..n {
+        let c = ((v >> (4 * (n - 1 - k))) & 15).to_u8()
+        o.push_byte(if c < 10 { '0' + c } else { 'A' + (c - 10) })
+    }
+    o.to_str() catch { _ => "" }
+}
+
+priv fn list_tags(f: bloodicom.File) needs { std.sys.Stdio } {
+    let o = std.bytes.Bytes.new()
+    for e in f.doc.els {
+        for _ in 0..e.depth { o.push_str("  ") }
+        if e.tag == bloodicom.ITEM {
+            o.push_str("item\n")
+            continue
+        }
+        o.push_str("${hex(e.tag >> 16, 4)},${hex(e.tag & 0xFFFF, 4)} ")
+        if e.vr == 0 { o.push_str("UN") } else { o.push_bytes([(e.vr >> 8).to_u8(), (e.vr & 255).to_u8()]) }
+        o.push_str(" ")
+        let k = bloodicom.keyword_of(e.tag)
+        if k.len() > 0 { o.push_bytes(k) } else { o.push_str("?") }
+        o.push_str(" ")
+        if e.tag == bloodicom.PIXEL_DATA {
+            o.push_str("(pixels)")
+        } else if e.vr == bloodicom.SQ {
+            o.push_str("(sequence)")
+        } else {
+            let t = bloodicom.text_of(f.bytes, e)
+            let word = t.len() <= 1024
+            for c in t { if c < 32 && c != 9 && c != 10 && c != 13 { word = false } }
+            let bin = e.vr == bloodicom.vr('U', 'S') || e.vr == bloodicom.vr('S', 'S') || e.vr == bloodicom.vr('U', 'L') || e.vr == bloodicom.vr('S', 'L') || e.vr == bloodicom.vr('F', 'L') || e.vr == bloodicom.vr('S', 'V') || e.vr == bloodicom.vr('U', 'V') || e.vr == bloodicom.vr('F', 'D')
+            if bin {
+                for k in 0..8u64 {
+                    let .Some(x) = f.doc.number(f.bytes, e, k) else { break }
+                    if k > 0 { o.push_byte('\\') }
+                    let whole = x.to_i64()
+                    if whole.to_f64() == x { o.push_str("$whole") } else { o.push_str("$x") }
+                }
+            } else if word && e.vr != bloodicom.OB && e.vr != bloodicom.OW {
+                // Letters as people read them; control characters, which could steer a terminal, become spaces.
+                for c in std.bytes.of_str(f.words(e)) { o.push_byte(if c < 32 || c == 127 { ' ' } else { c }) }
+            } else {
+                o.push_str("(${e.len} bytes)")
+            }
+        }
+        o.push_str("\n")
+    }
+    std.sys.Stdio.write_out(o) catch { _ => {} }
+}
+
+priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let bytes = std.sys.Fs.read(a[1]) catch { _ => fail Wrong { why: "could not read the file" } }
+    let f = bloodicom.open(bytes.clone()) catch { e => fail wrong(e) }
+    let what = a[0].clone()
+    if what == "tags" {
+        list_tags(f)
+        return
+    }
+    if what == "info" {
+        let i = f.info() catch { e => fail wrong(e) }
+        let s = f.scale(0)
+        let color = if i.nc == 3 { "colour" } else { "gray" }
+        let sign = if i.store.signed { ", signed" } else { "" }
+        say("${i.w} x ${i.h}, ${i.frames} frame${if i.frames == 1 { "" } else { "s" }}, $color, ${i.depth()} bits$sign\n")
+        say("compression: ${f.doc.codec.name()}\n")
+        say(if s.from is .Nothing | .Regions { "length scale: ${s.from.note()}\n" } else { "length scale: ${s.row} x ${s.col} mm per pixel. ${s.from.note()}\n" })
+        if f.doc.truncated { say("the file is cut short\n") }
+        return
+    }
+    if what == "time" {
+        let n = if a.len() > 2 { number(a[2])?.to_u64() } else { 5 }
+        let best: u64 = std.u64.MAX
+        for _ in 0..n {
+            let t = std.perf.now_ns()
+            let _ = try { if a.len() > 3 { f.pixels_wide(0)? } else { f.pixels(0)? } } catch { e => fail wrong(e) }
+            best = std.num.min(best, std.perf.now_ns() - t)
+        }
+        say("${best / 1000}\n")
+        return
+    }
+    if a.len() < 3 { fail Wrong { why: "$what needs an output file" } }
+    let o = options(a, 3)?
+    if what == "set" {
+        save(a[2], f.edit(o.edits) catch { e => fail wrong(e) })?
+        return
+    }
+    if what == "clean" {
+        if o.key.len() < 16 { fail Wrong { why: "give --key a secret of 16 letters or more; use the same one for all files of a study" } }
+        let c = f.deidentify(o.edits, bloodicom.Deid { key: o.key.clone(), keep: o.keep.clone(), shift: o.shift }) catch { e => fail wrong(e) }
+        save(a[2], c.bytes)?
+        if !(c.burned is .No) { std.sys.Stdio.eprintln("${a[1]}: look at the picture itself; ${if c.burned is .Yes { "the file says text is burned into it" } else { "the file does not say whether text is burned into it" }}") }
+        return
+    }
+    // A picture must not take the place of the film it was made from.
+    let there = std.sys.Fs.read(a[2]) catch { _ => [] }
+    if a[2] == a[1] || there.view_of().eq(bytes) { fail Wrong { why: "${a[2]} is the DICOM file itself; give the picture another name" } }
+    if o.deep && what != "png" { fail Wrong { why: "--16 works with png only" } }
+    let i = f.info() catch { e => fail wrong(e) }
+    if o.frame >= i.frames { fail Wrong { why: "there is no frame ${o.frame}: the file has ${i.frames}, counted from 0" } }
+    if o.voi is .Some(w) { if w.table > f.doc.tables(f.bytes) { fail Wrong { why: "the file has ${f.doc.tables(f.bytes)} brightness tables" } } }
+    let px = f.pixels_wide(o.frame) catch { e => fail wrong(e) }
+    if what == "raw" {
+        let b = std.bytes.Bytes.with_capacity(px.len() * 2)
+        let bias: u16 = if i.store.signed { 32768 } else { 0 }
+        for v in px { b.push_u16_le(v ^ bias) }
+        save(a[2], b.into_vec())?
+        return
+    }
+    let v = bloodicom.Voi {}
+    if o.voi is .Some(w) {
+        v = w
+    } else if o.auto {
+        v = f.doc.auto_window(f.bytes, f.groups, o.frame, i, px, false)
+    } else {
+        v = f.window(o.frame, px) catch { e => fail wrong(e) }
+    }
+    v.invert = o.invert
+    let look = bloodicom.Look { voi: v, turn: o.turn, flip: o.flip, overlays: o.overlays }
+    let mm = f.size_out(o.frame, look)
+    if what == "png" && o.deep {
+        let g = bloodicom.gray_16(f.bytes, f.doc, f.groups, o.frame, px, look) catch { e => fail wrong(e) }
+        let b = std.bytes.Bytes.with_capacity(g.len() * 2)
+        for x in g { b.push_u16_be(x) }
+        save(a[2], bloodicom.png(b.view_of(), if (o.turn & 1) == 1 { i.h } else { i.w }, if (o.turn & 1) == 1 { i.w } else { i.h }, 1, 16, mm) catch { e => fail wrong(e) })?
+        return
+    }
+    let p = bloodicom.picture(f.bytes, f.doc, f.groups, o.frame, px, look) catch { e => fail wrong(e) }
+    if what == "png" {
+        save(a[2], bloodicom.png(p.data, p.w, p.h, p.nc, 8, mm) catch { e => fail wrong(e) })?
+    } else if what == "jpg" || what == "jpeg" {
+        save(a[2], bloodicom.jpeg_out(p, o.quality, mm) catch { e => fail wrong(e) })?
+    } else if what == "pgm" {
+        let b = std.bytes.Bytes.with_capacity(p.data.len() + 32)
+        b.push_str("P${if p.nc == 3 { "6" } else { "5" }}\n${p.w} ${p.h}\n255\n")
+        b.push_bytes(p.data)
+        save(a[2], b.into_vec())?
+    } else {
+        fail Wrong { why: "unknown command: $what" }
+    }
+}

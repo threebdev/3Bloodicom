@@ -1,0 +1,6 @@
+<!DOCTYPE html><meta charset=utf-8><style>html,body{margin:0;height:100%}</style><script type=module src=us/viewer.js></script><dicom-viewer id=v bare layout=1></dicom-viewer><script type=module>
+const V = document.getElementById('v'), frame = () => new Promise(requestAnimationFrame);
+self.openFile = async f => { const t = performance.now(); await V.open(f); await V.idle(); await frame(); return { ms: performance.now() - t }; };
+self.openSeries = async fs => { const t = performance.now(), { stacks } = await V.open(fs); await V.idle(); const first = performance.now() - t, t1 = performance.now(), n = stacks[0].count; for (let i = 0; i < n; i++) await V.set({ index: i }); return { first, pass: (performance.now() - t1) / n }; };
+self.openSolid = async () => { const t = performance.now(); await V.set({ layout: 'planes' }); await frame(); const ms = performance.now() - t, t1 = performance.now(), c = V.state.point; for (let i = 0; i < 20; i++) await V.set({ point: c.map(x => x + (i % 2 ? 0 : 6)) }); return { ms, move: (performance.now() - t1) / 20 }; };
+await V.ready; self.up = true;</script>

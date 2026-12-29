@@ -1,0 +1,225 @@
+namespace bloodicom
+
+// JPEG Lossless (process 14, all seven predictors): the usual compression in CR and DX archives.
+
+struct JFrame {
+    sof: u32 = 0
+    prec: u64 = 0
+    w: u64 = 0
+    h: u64 = 0
+    nc: u64 = 0
+    ri: u64 = 0
+    ids: [u8; 4]
+    hs: [u64; 4]
+    vs: [u64; 4]
+    tq: [u64; 4]
+}
+
+fn JFrame.empty() -> JFrame { JFrame { ids: [0u8; 4], hs: [1u64; 4], vs: [1u64; 4], tq: [0u64; 4] } }
+
+/// SOFn segment body at `at`.
+fn JFrame.read(mut f: JFrame, d: [u8], at: u64, len: u64, sof: u32) fails { Bad } {
+    if len < 6 { fail .BadCodec }
+    f.sof = sof
+    f.prec = d[at].to_u64()
+    f.h = u16_at(d, at + 1, true).to_u64()
+    f.w = u16_at(d, at + 3, true).to_u64()
+    f.nc = d[at + 5].to_u64()
+    if f.nc == 0 || f.nc > 4 || len < 6 + 3 * f.nc { fail .BadCodec }
+    if f.w == 0 || f.h == 0 || f.w > MAX_SIDE || f.h > MAX_SIDE || f.w * f.h > MAX_PIXELS { fail .BadSize }
+    for i in 0..f.nc {
+        let p = at + 6 + 3 * i
+        f.ids[i] = d[p]
+        f.hs[i] = (d[p + 1] >> 4).to_u64()
+        f.vs[i] = (d[p + 1] & 15).to_u64()
+        f.tq[i] = d[p + 2].to_u64()
+        if f.hs[i] == 0 || f.hs[i] > 4 || f.vs[i] == 0 || f.vs[i] > 4 || f.tq[i] > 3 { fail .BadCodec }
+    }
+}
+
+/// Decode a lossless JPEG into interleaved 16-bit samples.
+pub fn ljpeg(d: [u8], w: u64, h: u64, nc: u64, mut out: [u16]) fails { Bad } {
+    if out.len() < w * h * nc { fail .BufferTooSmall }
+    let tabs: Vec<Huff> = []
+    for _ in 0..4u64 { tabs.push(Huff.empty()) }
+    let f = JFrame.empty()
+    let at: u64 = 0
+    while at + 4 <= d.len() {
+        if d[at] != 0xFF {
+            at += 1
+            continue
+        }
+        let m = d[at + 1]
+        if m == 0xFF {
+            at += 1
+            continue
+        }
+        if m == 0xD8 || m == 0 || m == 1 || (m >= 0xD0 && m <= 0xD7) {
+            at += 2
+            continue
+        }
+        if m == 0xD9 { fail .Truncated }
+        let len = u16_at(d, at + 2, true).to_u64()
+        if len < 2 || at + 2 + len > d.len() { fail .Truncated }
+        let body = at + 4
+        let end = at + 2 + len
+        if m == 0xC4 {
+            let p = body
+            while p < end {
+                let id = (d[p] & 15).to_u64()
+                if id > 3 { fail .BadCodec }
+                p += 1 + Huff.read(mut tabs[id], d, p + 1, end)?
+            }
+        } else if m == 0xC3 {
+            f.read(d, body, len - 2, 3)?
+            if f.w != w || f.h != h || f.nc != nc { fail .BadSize }
+            if f.prec < 2 || f.prec > 16 { fail .UnsupportedCodec }
+            for i in 0..nc { if f.hs[i] != 1 || f.vs[i] != 1 { fail .UnsupportedCodec } }
+        } else if (m >= 0xC0 && m <= 0xCF) && m != 0xC8 && m != 0xCC {
+            fail .UnsupportedCodec
+        } else if m == 0xDD {
+            f.ri = u16_at(d, body, true).to_u64()
+        } else if m == 0xDA {
+            if f.sof == 0 { fail .BadCodec }
+            let ns = d[body].to_u64()
+            if len < 6 + 2 * ns { fail .BadCodec }
+            if ns != nc { fail .UnsupportedCodec }
+            let t = [0u64; 4]
+            for i in 0..ns {
+                t[i] = (d[body + 2 + 2 * i] >> 4).to_u64()
+                if t[i] > 3 || !tabs[t[i]].ready { fail .BadCodec }
+            }
+            let pred = d[body + 1 + 2 * ns].to_u64()
+            let pt = (d[body + 3 + 2 * ns] & 15).to_u64()
+            if pred < 1 || pred > 7 || pt >= f.prec { fail .BadCodec }
+            if f.ri % w != 0 { fail .UnsupportedCodec }
+            let rows = if f.ri == 0 { h } else { f.ri / w }
+            let first = 1i32 << (f.prec - pt - 1).to_i32()
+            let b = Bits.new(end)
+            for y in 0..h {
+                let fresh = y % rows == 0
+                if fresh && y > 0 { b.restart(d)? }
+                let o = y * w * nc
+                if nc == 1 {
+                    if fresh {
+                        row1(tabs[t[0]], mut b, d, first, mut out[o..o + w])
+                    } else {
+                        let up0 = out[o - w].to_i32()
+                        if pred == 1 {
+                            row1(tabs[t[0]], mut b, d, up0, mut out[o..o + w])
+                        } else {
+                            row_n(tabs[t[0]], mut b, d, pred, w, mut out[o - w..o + w])
+                        }
+                    }
+                } else {
+                    for x in 0..w {
+                        b.refill(d)
+                        for c in 0..nc {
+                            let i = o + x * nc + c
+                            let p: i32 = if fresh {
+                                if x == 0 { first } else { out[i - nc].to_i32() }
+                            } else if x == 0 {
+                                out[i - w * nc].to_i32()
+                            } else {
+                                predict(pred, out[i - nc].to_i32(), out[i - w * nc].to_i32(), out[i - w * nc - nc].to_i32())
+                            }
+                            let v = p.wrapping_add(diff(tabs[t[c]], mut b, d))
+                            out[i] = v.to_u16()
+                        }
+                    }
+                }
+                if b.overrun() { fail .Truncated }
+                if b.bad_codes() > 4 { fail .BadCodec }
+            }
+            if pt > 0 {
+                for i in 0..w * h * nc { out[i] = out[i] << pt.to_u16() }
+            }
+            return
+        }
+        at = end
+    }
+    fail .Truncated
+}
+
+/// One difference. Callers top the buffer up first, once for every four of these: a table look takes at most
+/// 12 bits and four of them at most 48 of the 56 waiting. The rare long code tops up around itself.
+@inline(always)
+@overflow(wrap)
+priv fn diff(h: Huff, mut b: Bits, d: [u8]) -> i32 {
+    let e = h.fast[(b.bb >> 52) & 4095]
+    let n = (e & 63).to_u64()
+    if n != 0 {
+        b.bb = b.bb << n
+        b.bc -= n
+        return e >> 16
+    }
+    let (v, bb, bc, at, pad) = diff_slow(h, b, d)
+    b = Bits { bb, bc, at, pad }
+    v
+}
+
+@inline(never)
+priv fn diff_slow(h: Huff, b0: Bits, d: [u8]) -> (i32, u64, u64, u64, u64) {
+    let b = b0
+    b.refill(d)
+    let s = h.symbol(mut b).to_u64()
+    let v: i32 = if s == 16 { 32768 } else if s > 16 { 0 } else { extend(b.take(s), s) }
+    b.refill(d)
+    (v, b.bb, b.bc, b.at, b.pad)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn predict(p: u64, a: i32, b: i32, c: i32) -> i32 {
+    match p {
+        1 => a,
+        2 => b,
+        3 => c,
+        4 => a + b - c,
+        5 => a + ((b - c) >> 1),
+        6 => b + ((a - c) >> 1),
+        _ => (a + b) >> 1,
+    }
+}
+
+/// Predictor 1: each pixel from its left neighbour.
+@overflow(wrap)
+priv fn row1(h: Huff, mut bits: Bits, d: [u8], first: i32, mut cur: [u16]) {
+    let b = bits
+    let left = first
+    let n = cur.len()
+    let x: u64 = 0
+    while x + 4 <= n {
+        b.refill(d)
+        for i in 0..4u64 {
+            left += diff(h, mut b, d)
+            cur[x + i] = left.to_u16()
+        }
+        x += 4
+    }
+    b.refill(d)
+    while x < n {
+        left += diff(h, mut b, d)
+        cur[x] = left.to_u16()
+        x += 1
+    }
+    bits = b
+}
+
+/// Any predictor. `two` is the row above followed by the row to fill.
+@overflow(wrap)
+priv fn row_n(h: Huff, mut bits: Bits, d: [u8], p: u64, w: u64, mut two: [u16]) {
+    if w == 0 || w > 65535 || two.len() != 2 * w { return }
+    let b = bits
+    let left: i32 = 0
+    let ul: i32 = 0
+    for x in 0..w {
+        if (x & 3) == 0 { b.refill(d) }
+        let u = two[x].to_i32()
+        let q = if x == 0 { u } else { predict(p, left, u, ul) }
+        left = q.wrapping_add(diff(h, mut b, d)) & 0xFFFF
+        two[w + x] = left.to_u16()
+        ul = u
+    }
+    bits = b
+}

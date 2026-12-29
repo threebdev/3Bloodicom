@@ -1,0 +1,63 @@
+namespace bloodicom_view
+
+// The rule for days and times. Three faults came from bending it, so change it here or nowhere.
+//
+// 1. A day without a word before it is the day on which the film was taken. Any other day says whose it is.
+// 2. "Taken" is only what the acquisition's own tags say, day and time together: AcquisitionDate with AcquisitionTime, or
+//    AcquisitionDateTime. A time without its day is not told.
+// 3. A film without that, and every picture that is no film, has the day of its study, with the word "Study".
+// 4. When such a film's file says when the picture was made (ContentDate with ContentTime), that is called "picture made". It is told
+//    when its day is not the study's, or when films with the same words need telling apart. A copy is made later than the film was taken.
+// 5. Films stand in the order of 2, those without it at the start of their study's day.
+//
+// What each picture shows comes from its own file.
+
+/// When a film was taken or made, as `bloodicom.Doc.moment` has it, and day and time of its study.
+pub struct When {
+    pub own: str
+    pub date: str
+    pub time: str
+}
+
+/// "1 Dec 2026": with the month as a word nobody can take the day for the month.
+fn day(s: str) -> str {
+    if bloodicom.day_number(s).is_none() { return s.clone() }
+    let m = value(s[4..6].clone()).to_u64() - 1
+    "${short(value(s[6..8].clone()), 0)} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m]} ${s[0..4]}"
+}
+
+/// "17:30" of a time as files write it, empty when it is none.
+fn clock(t: str) -> str {
+    let digits = t.len() >= 4
+    for c in std.bytes.of_str(t) { if !((c >= '0' && c <= '9') || c == '.') { digits = false } }
+    if digits { "${t[0..2]}:${t[2..4]}" } else { "" }
+}
+
+fn When.taken(w: When) -> bool { w.own.len() == 15 && w.own.starts_with("1") }
+fn When.made(w: When) -> bool { w.own.len() == 15 && w.own.starts_with("2") }
+
+priv fn When.own_day(w: When) -> str { w.own[1..9].clone() }
+priv fn When.own_clock(w: When) -> str { clock(w.own[9..13].clone()) }
+
+/// The day alone, for comparing: of the film, or else of the study.
+fn When.on(w: When) -> str { if w.taken() { w.own_day() } else { w.date.clone() } }
+
+/// Was the picture made on another day than the study's? Then that is always told.
+priv fn When.later(w: When) -> bool { w.made() && w.own_day() != w.date }
+
+/// Day, and the time where it is needed: `hours` tells two studies of one day apart, `alike` two films with the same words.
+fn When.words(w: When, hours: bool, alike: bool) -> str {
+    if w.taken() { return joined([day(w.own_day()), if hours || alike { w.own_clock() } else { "" }], " ") }
+    let study = if w.date != "" { "Study ${day(w.date)}" } else { "No study date" }
+    let made = if w.later() { "picture made ${day(w.own_day())} ${w.own_clock()}" } else if w.made() && (hours || alike) { "picture made ${w.own_clock()}" } else { "" }
+    joined([joined([study, if hours { clock(w.time) } else { "" }], " "), made], ", ")
+}
+
+/// When the picture of a film was made that does not say when it was taken.
+fn When.made_at(w: When) -> str { if w.made() { "${day(w.own_day())} ${w.own_clock()}" } else { "" } }
+
+/// The time alone, where the day stands elsewhere.
+fn When.clock(w: When) -> str { if w.taken() { w.own_clock() } else if w.made() { "picture made ${w.own_clock()}" } else { "" } }
+
+/// The film's place in the order of its patient's: year to second.
+fn When.order(w: When) -> f64 { if w.taken() { value(w.own[1..15].clone()) } else { value(w.date) * 1e6 } }

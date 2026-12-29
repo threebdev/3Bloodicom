@@ -1,0 +1,487 @@
+namespace bloodicom
+
+// From a parsed file to pixels: one entry point for every transfer syntax.
+
+@derive(Copy)
+pub struct Info {
+    pub w: u64
+    pub h: u64
+    /// Samples per pixel after decoding: 1 gray, 3 colour. Palette pictures come out as colour.
+    pub nc: u64
+    /// Samples per pixel in the file.
+    pub src: u64
+    pub frames: u64
+    pub store: Store
+    pub mono1: bool
+    pub ybr: bool
+    pub planar: bool
+    pub half: bool
+    pub palette: bool
+}
+
+pub fn Doc.info(doc: Doc, d: [u8]) -> Info fails { Bad } {
+    if !doc.has_pixels { fail .NoPixels }
+    let h = doc.us(d, 0x0028_0010, 0).to_u64()
+    let w = doc.us(d, 0x0028_0011, 0).to_u64()
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS { fail .BadSize }
+    let nc = doc.us(d, 0x0028_0002, 1).to_u64()
+    let alloc = doc.us(d, 0x0028_0100, 16).to_u64()
+    let stored = doc.us(d, 0x0028_0101, alloc.to_u32()).to_u64()
+    let high = doc.us(d, 0x0028_0102, if stored > 0 { stored.to_u32() - 1 } else { 0 }).to_u64()
+    if alloc != 1 && alloc != 8 && alloc != 16 { fail .UnsupportedPixels }
+    if stored == 0 || stored > alloc || high + 1 < stored || high >= alloc { fail .UnsupportedPixels }
+    if nc != 1 && nc != 3 { fail .UnsupportedPixels }
+    let ph: [u8] = d[0..0]
+    if doc.find(0x0028_0004) is .Some(e) { ph = text_of(d, e) }
+    let palette = ph.eq(b"PALETTE COLOR")
+    if (palette || alloc == 1) && nc != 1 { fail .UnsupportedPixels }
+    if palette && w * h * 3 > MAX_PIXELS { fail .BadSize }
+    let frames = doc.ds(d, 0x0028_0008, 0, 1.0)
+    Info {
+        w,
+        h,
+        nc: if palette { 3 } else { nc },
+        src: nc,
+        frames: std.num.clamp(frames, 1.0, 1_000_000.0).to_u64(),
+        store: Store { alloc, stored, high, signed: doc.us(d, 0x0028_0103, 0) == 1 && nc == 1 && !palette && alloc != 1 },
+        mono1: ph.eq(b"MONOCHROME1"),
+        ybr: nc == 3 && (ph.eq(b"YBR_FULL") || ph.eq(b"YBR_FULL_422")),
+        planar: nc == 3 && doc.us(d, 0x0028_0006, 0) == 1,
+        half: ph.eq(b"YBR_FULL_422"),
+        palette,
+    }
+}
+
+/// How many frames the bytes that are really there can hold, whatever the header claims.
+pub fn Doc.held(doc: Doc, d: [u8], f: Info) -> u64 {
+    let n = if doc.frags.len() > 1 {
+        let s = doc.starts(d, f.frames).len()
+        if s > 0 { s } else { doc.frags.len() - 1 }
+    } else {
+        let bits = f.w * f.h * (if f.half { 2 } else { f.src }) * f.store.alloc
+        (doc.pix_len * 8 + bits - 1) / bits
+    }
+    std.num.clamp(n, 1, f.frames)
+}
+
+/// Bits per sample of the decoded values.
+pub fn Info.depth(f: Info) -> u64 { if f.palette { 8 } else { f.store.stored } }
+
+/// Does a fragment look like the beginning of a compressed picture?
+priv fn opens(d: [u8], e: El, codec: Codec) -> bool {
+    match codec {
+        .Raw => true,
+        .Rle => e.len > 64 && u32_at(d, e.at, false) >= 1 && u32_at(d, e.at, false) <= 15 && u32_at(d, e.at + 4, false) == 64,
+        _ => {
+            let m = u16_at(d, e.at, true)
+            e.len >= 2 && (m == 0xFFD8 || m == 0xFF4F || (e.len >= 12 && u32_at(d, e.at, true) == 12 && u32_at(d, e.at + 4, true) == 0x6A50_2020))
+        },
+    }
+}
+
+/// The first fragment of every frame that is really there. Empty when the file does not tell.
+fn Doc.starts(doc: Doc, d: [u8], frames: u64) -> Vec<u64> {
+    let count = doc.frags.len()
+    let out: Vec<u64> = []
+    if count < 2 { return out }
+    if frames == 1 { return [1u64] }
+    // An offset table says where each frame begins, counted from the first fragment's item header: 32 bits, or 64 in the
+    // extended one. It goes before any counting, because a file that was cut short can hold just as many fragments as frames.
+    for wide in [false, true] {
+        let e = if wide { doc.find(0x7FE0_0001) ?? doc.frags[0] } else { doc.frags[0] }
+        let size: u64 = if wide { 8 } else { 4 }
+        if e.len < frames * size || (wide && e.tag == ITEM) { continue }
+        out = []
+        let good = true
+        let i: u64 = 1
+        let last: u64 = 0
+        for k in 0..frames {
+            let off = u32_at(d, e.at + size * k, doc.big).to_u64()
+            if wide { off += (u32_at(d, e.at + 8 * k + 4, false) & 0xFFFF).to_u64() << 32 }
+            let a = doc.frags[1].at + off
+            if a <= last {
+                good = false
+                break
+            }
+            last = a
+            while i < count && doc.frags[i].at < a { i += 1 }
+            if i < count && doc.frags[i].at == a {
+                out.push(i)
+            } else {
+                // Beyond what is left of the file: this frame and the rest are gone. Anywhere else: a wrong table.
+                good = i >= count && (doc.truncated || a > d.len())
+                break
+            }
+        }
+        if good && out.len() > 0 && out[0] == 1 { return out }
+    }
+    // No usable table: one fragment a frame, or a frame begins wherever a fragment opens a new compressed picture.
+    out = []
+    let all: Vec<u64> = []
+    for i in 1..count {
+        all.push(i)
+        if opens(d, doc.frags[i], doc.codec) { out.push(i) }
+    }
+    if count - 1 == frames && !doc.truncated { return all }
+    if out.len() == count - 1 { return out }
+    if doc.codec is .Rle | .Raw || out.len() == 0 || out[0] != 1 { return [] }
+    out
+}
+
+/// Which fragments hold frame `n`: [first, last).
+priv fn frame_span(d: [u8], doc: Doc, frames: u64, n: u64) -> (u64, u64) fails { Bad } {
+    if doc.frags.len() < 2 { fail .NoPixels }
+    if n >= frames { fail .FrameOutOfRange }
+    let s = doc.starts(d, frames)
+    if n < s.len() { return (s[n], if n + 1 < s.len() { s[n + 1] } else { doc.frags.len() }) }
+    if doc.truncated { fail .Truncated }
+    if s.len() > 0 { fail .FrameOutOfRange }
+    fail .BadCodec
+}
+
+/// Decode frame `n` into `out` (w * h * samples values). Signed values are shifted up by 32768.
+pub fn decode(d: [u8], doc: Doc, n: u64, mut out: [u16]) fails { Bad } {
+    let f = doc.info(d)?
+    if out.len() != f.w * f.h * f.nc { fail .BufferTooSmall }
+    if n >= f.frames { fail .FrameOutOfRange }
+    if f.palette {
+        let ix = Vec.filled<u16>(f.w * f.h, 0)
+        samples(d, doc, f, n, mut ix)?
+        paint(d, doc, ix, f.store.stored, mut out)?
+        return
+    }
+    samples(d, doc, f, n, mut out)?
+}
+
+/// Stored samples of frame `n`, before any palette.
+fn samples(d: [u8], doc: Doc, f: Info, n: u64, mut out: [u16]) fails { Bad } {
+    let size = f.w * f.h * f.src
+    let top = (1i64 << f.store.stored.to_i64()) - 1
+    if doc.codec is .Raw {
+        let bytes = f.store.alloc / 8
+        let at = doc.pix_at
+        let len = doc.pix_len
+        if f.store.alloc == 1 {
+            if doc.encapsulated { fail .UnsupportedCodec }
+            let word = doc.pix_big && (if doc.find(PIXEL_DATA) is .Some(e) { e.vr == OW } else { false })
+            unpack_bits(d[at..at + len], n * size, word, mut out)?
+            return
+        }
+        if f.half && f.src == 3 && f.store.alloc == 8 && !doc.encapsulated {
+            // Two brightness values share one pair of colour values.
+            if len < (n + 1) * f.w * f.h * 2 { fail .Truncated }
+            let px = d[at + n * f.w * f.h * 2..]
+            for i in 0..f.w * f.h {
+                let q = (i / 2) * 4
+                out[3 * i] = px[q + (i & 1)].to_u16()
+                out[3 * i + 1] = px[std.num.min(q + 2, px.len() - 1)].to_u16()
+                out[3 * i + 2] = px[std.num.min(q + 3, px.len() - 1)].to_u16()
+            }
+            ycc_to_rgb(255, mut out)
+            return
+        }
+        if doc.encapsulated {
+            // Encapsulated uncompressed: one fragment per frame.
+            let (a, b) = frame_span(d, doc, f.frames, n)?
+            if b != a + 1 { fail .UnsupportedCodec }
+            at = doc.frags[a].at
+            len = doc.frags[a].len
+        } else {
+            if f.half { fail .UnsupportedPixels }
+            let off = n * size * bytes
+            if off + size * bytes > len { fail .Truncated }
+            at += off
+            len = size * bytes
+        }
+        // An odd-sized 8-bit image has a pad byte, which big-endian word order puts before the last pixel.
+        if (len & 1) == 1 && at + len < doc.pix_at + doc.pix_len { len += 1 }
+        let px = d[at..at + len]
+        // OW 8-bit data in big endian files is byte-swapped in pairs.
+        if f.store.alloc == 8 && doc.pix_big {
+            if px.len() < size { fail .Truncated }
+            let word = false
+            if doc.find(PIXEL_DATA) is .Some(e) { word = e.vr == OW }
+            for i in 0..size {
+                let j = if word { i ^ 1 } else { i }
+                out[i] = if j < px.len() { px[j].to_u16() } else { 0 }
+            }
+            settle(f.store, mut out)
+        } else {
+            raw(px, f.store, doc.pix_big, mut out)?
+        }
+        if f.planar { weave3(mut out)? }
+        if f.ybr { ycc_to_rgb(top, mut out) }
+        return
+    }
+    // A film clip, for example, is one long stream that has no pictures to find.
+    let (a, b) = frame_span(d, doc, f.frames, n) catch { e => fail if doc.codec is .Unknown { Bad.UnsupportedCodec } else { e } }
+    if b == a + 1 {
+        let e = doc.frags[a]
+        coded(d[e.at..e.at + e.len], doc.codec, f, mut out)?
+        return
+    }
+    let join = std.bytes.Bytes.new()
+    for i in a..b {
+        let e = doc.frags[i]
+        join.push_bytes(d[e.at..e.at + e.len])
+    }
+    coded(join.view_of(), doc.codec, f, mut out)?
+}
+
+/// JPEG 2000 work shared between workers: see `Mode`. `Join` ends with the finished picture in `out`.
+pub fn shared(d: [u8], doc: Doc, n: u64, job: Job, mut sizes: [u32], mut orders: [u8], mut pile: [i16], mut out: [u16]) fails { Bad } {
+    if !(doc.codec is .Jpeg2000) { fail .UnsupportedCodec }
+    let f = doc.info(d)?
+    if f.palette || n >= f.frames { fail .UnsupportedCodec }
+    let (a, b) = frame_span(d, doc, f.frames, n)?
+    let last = job.mode is .Join
+    if last && out.len() != f.w * f.h * f.nc { fail .BufferTooSmall }
+    if b == a + 1 {
+        let e = doc.frags[a]
+        if last { ended(d[e.at..e.at + e.len])? }
+        j2k_job(d[e.at..e.at + e.len], f.w, f.h, f.nc, job, mut sizes, mut orders, mut pile, mut out)?
+    } else {
+        let join = std.bytes.Bytes.new()
+        for i in a..b {
+            let e = doc.frags[i]
+            join.push_bytes(d[e.at..e.at + e.len])
+        }
+        if last { ended(join.view_of())? }
+        j2k_job(join.view_of(), f.w, f.h, f.nc, job, mut sizes, mut orders, mut pile, mut out)?
+    }
+    if last {
+        if f.nc == 1 { settle(f.store, mut out) }
+        let e = doc.frags[a]
+        if f.ybr && !mixed(d[e.at..e.at + e.len]) { ycc_to_rgb((1i64 << f.store.stored.to_i64()) - 1, mut out) }
+    }
+}
+
+/// Decode with every core: JPEG 2000 blocks are shared out, everything else runs as in `decode`.
+pub fn decode_wide(d: [u8], doc: Doc, n: u64, mut out: [u16]) needs { std.tasks.Tasks } fails { Bad } {
+    let cores = std.tasks.Tasks.width()
+    let f = doc.info(d)?
+    if cores < 2 || !(doc.codec is .Jpeg2000) || f.palette {
+        decode(d, doc, n, mut out)?
+        return
+    }
+    let parts = cores * 4
+    let no_px = [0u16; 1]
+    let no_pile = [0i16; 1]
+    let no_orders = [0u8; 1]
+    let sizes = Vec.filled<u32>(2 * parts, 0)
+    shared(d, doc, n, Job { mode: .Size, n: parts }, mut sizes, mut no_orders, mut no_pile, mut no_px)?
+    let from: Vec<u64> = [0]
+    let bytes: u64 = 0
+    let room: u64 = 0
+    for k in 0..parts {
+        bytes += sizes[parts + k].to_u64()
+        room += sizes[k].to_u64()
+        from.push(bytes)
+    }
+    let orders = Vec.filled<u8>(bytes, 0)
+    shared(d, doc, n, Job { mode: .Order, n: parts }, mut sizes, mut orders, mut no_pile, mut no_px)?
+    let ks: Vec<u64> = []
+    for k in 0..parts { ks.push(k) }
+    let piles = std.tasks.par_map_dynamic(ks, 1) { k =>
+        let pile = Vec.filled<i16>(sizes[k].to_u64(), 0)
+        let good = true
+        work(orders.view_of()[from[k]..from[k + 1]], mut pile) catch { _ => { good = false } }
+        if good { Option<Vec<i16>>.Some(pile) } else { Option<Vec<i16>>.None }
+    }
+    let all: Vec<i16> = Vec.with_capacity<i16>(room)
+    for p in piles {
+        if p is .Some(v) { all.append_cloned(v) } else { fail .BadCodec }
+    }
+    shared(d, doc, n, Job { mode: .Join }, mut sizes, mut no_orders, mut all, mut out)?
+}
+
+priv fn coded(d: [u8], codec: Codec, f: Info, mut out: [u16]) fails { Bad } {
+    if f.store.alloc == 1 { fail .UnsupportedPixels }
+    let size = f.w * f.h
+    let top = (1i64 << f.store.stored.to_i64()) - 1
+    if codec is .Jpeg | .JpegLossless | .Jpeg2000 { ended(d)? }
+    match codec {
+        .Rle => {
+            rle(d, size, f.src, f.store.alloc / 8, mut out)?
+            if f.ybr { ycc_to_rgb(top, mut out) }
+        },
+        .JpegLossless => {
+            ljpeg(d, f.w, f.h, f.src, mut out)?
+            if f.ybr { ycc_to_rgb(top, mut out) }
+        },
+        .JpegLs => {
+            jls(d, f.w, f.h, f.src, mut out)?
+            if f.ybr { ycc_to_rgb(top, mut out) }
+        },
+        .Jpeg => jpeg(d, f.w, f.h, f.src, f.ybr, mut out)?,
+        .Jpeg2000 => {
+            j2k(d, f.w, f.h, f.src, mut out)?
+            if f.ybr && !mixed(d) { ycc_to_rgb(top, mut out) }
+        },
+        _ => fail .UnsupportedCodec,
+    }
+    if f.src == 1 { settle(f.store, mut out) }
+}
+
+/// A transfer that stopped can leave a file at full size with zeros at its end. Those decode as if they were a picture,
+/// so a stream that ends in zeros must have its end marker before them.
+priv fn ended(d: [u8]) fails { Bad } {
+    let n = d.len()
+    while n > 0 && d[n - 1] == 0 { n -= 1 }
+    if d.len() - n < 16 { return }
+    let i = n
+    while i >= 2 {
+        if d[i - 2] == 0xFF && d[i - 1] == 0xD9 { return }
+        i -= 1
+    }
+    fail .Truncated
+}
+
+/// Does a JPEG 2000 stream say that its own decoder turns brightness and colour back into red, green and blue?
+priv fn mixed(d: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 4 < d.len() && !(d[i] == 0xFF && d[i + 1] == 0x4F && d[i + 2] == 0xFF && d[i + 3] == 0x51) { i += 1 }
+    i += 2
+    while i + 9 < d.len() && d[i] == 0xFF && d[i + 1] != 0x90 {
+        if d[i + 1] == 0x52 { return d[i + 8] != 0 }
+        i += 2 + u16_at(d, i + 2, true).to_u64()
+    }
+    false
+}
+
+/// Planar RRR GGG BBB to interleaved RGB.
+priv fn weave3(mut px: [u16]) fails { Bad } {
+    let n = px.len() / 3
+    let t = Vec.filled<u16>(px.len(), 0)
+    for i in 0..n {
+        t[3 * i] = px[i]
+        t[3 * i + 1] = px[n + i]
+        t[3 * i + 2] = px[2 * n + i]
+    }
+    for i in 0..px.len() { px[i] = t[i] }
+}
+
+/// Largest unpacked size of a deflated file.
+const MAX_INFLATED: u64 = 512 * 1024 * 1024
+
+/// Inflate a deflated file into a plain one: the bytes up to the data set, then the data set.
+pub fn inflated(d: [u8], doc: Doc) -> Vec<u8> fails { Bad } {
+    let opt = std.compress.deflate.Options { max_out: MAX_INFLATED }
+    let body = std.compress.deflate.inflate(d[doc.ds_at..], opt) catch { e => fail if e is .OutputTooLarge { Bad.BadSize } else { Bad.BadCodec } }
+    let out = std.bytes.Bytes.with_capacity(doc.ds_at + body.len())
+    out.push_bytes(d[0..doc.ds_at])
+    out.push_bytes(body)
+    out.into_vec()
+}
+
+/// One bit per sample, lowest bit first, packed without gaps between frames.
+priv fn unpack_bits(d: [u8], from: u64, swapped: bool, mut out: [u16]) fails { Bad } {
+    if (from + out.len() + 7) / 8 > d.len() { fail .Truncated }
+    for i in 0..out.len() {
+        let k = from + i
+        let b = if swapped { std.num.min((k / 8) ^ 1, d.len() - 1) } else { k / 8 }
+        out[i] = ((d[b] >> (k & 7).to_u8()) & 1).to_u16()
+    }
+}
+
+/// Palette pictures: look every index up in the red, green and blue tables.
+priv fn paint(d: [u8], doc: Doc, ix: [u16], stored: u64, mut out: [u16]) fails { Bad } {
+    if out.len() < 3 * ix.len() { fail .BufferTooSmall }
+    let signed = doc.us(d, 0x0028_0103, 0) == 1
+    let tables: Vec<Vec<u16>> = []
+    let firsts: Vec<i64> = []
+    let high: u16 = 0
+    for c in 0..3u32 {
+        let .Some(desc) = doc.find(0x0028_1101 + c) else { fail .UnsupportedPixels }
+        if desc.len < 6 { fail .UnsupportedPixels }
+        let first = u16_at(d, desc.at + 2, doc.big).to_i64()
+        if signed && first >= 32768 { first -= 65536 }
+        firsts.push(first)
+        let deep = u16_at(d, desc.at + 4, doc.big) > 8
+        let data = doc.find(0x0028_1201 + c) ?? El { tag: 0, vr: 0, depth: 0, at: 0, len: 0 }
+        let t: Vec<u16> = []
+        if data.len < 2 {
+            // Segmented tables: runs of single values, straight lines, and repeats.
+            let .Some(seg) = doc.find(0x0028_1221 + c) else { fail .UnsupportedPixels }
+            t = segments(d, doc, seg, deep)?
+        } else {
+            let n = u16_at(d, desc.at, doc.big).to_u64()
+            if n == 0 { n = 65536 }
+            let wide = data.len >= 2 * n || deep
+            n = std.num.min(n, if wide { data.len / 2 } else { data.len })
+            for i in 0..n { t.push(if wide { u16_at(d, data.at + 2 * i, doc.big).to_u16() } else { d[data.at + i].to_u16() }) }
+        }
+        for x in t { high = std.num.max(high, x) }
+        tables.push(t)
+    }
+    // 16-bit entries carry the colour in the high byte, except from writers that put 8-bit values there. One answer for
+    // all three tables, because a single one may well be dim.
+    let shift: u16 = if high > 255 { 8 } else { 0 }
+    let bits = std.num.min(stored, 16).to_i64()
+    for c in 0..3u64 {
+        let t = tables[c]
+        let all = Vec.filled<u16>(65536, 0)
+        for i in 0..65536u64 {
+            let k = i.to_i64()
+            if signed && bits > 1 {
+                k = k & ((1i64 << bits) - 1)
+                if k >= 1i64 << (bits - 1) { k -= 1i64 << bits }
+            }
+            all[i] = t[std.num.clamp(k - firsts[c], 0, t.len().to_i64() - 1).to_u64()] >> shift
+        }
+        for i in 0..ix.len() { out[3 * i + c] = all[ix[i].to_u64()] }
+    }
+}
+
+/// Bring colour samples deeper than 8 bits down to 8, for the screen.
+pub fn to_8(bits: u64, mut px: [u16]) {
+    if bits <= 8 { return }
+    let s = (bits - 8).to_u16()
+    for i in 0..px.len() { px[i] = px[i] >> s }
+}
+
+/// Expand a segmented palette table (PS3.3, C.7.9.2).
+priv fn segments(d: [u8], doc: Doc, e: El, wide: bool) -> Vec<u16> fails { Bad } {
+    let word: Vec<u16> = []
+    if wide { for i in 0..e.len / 2 { word.push(u16_at(d, e.at + 2 * i, doc.big).to_u16()) } } else { for i in 0..e.len { word.push(d[e.at + i].to_u16()) } }
+    let out: Vec<u16> = []
+    let at: u64 = 0
+    while at + 1 < word.len() {
+        let k = word[at]
+        let n = word[at + 1].to_u64()
+        if k == 2 {
+            if at + 3 >= word.len() && wide { break }
+            let need: u64 = if wide { 4 } else { 6 }
+            if at + need > word.len() { break }
+            let off = if wide { word[at + 2].to_u64() | (word[at + 3].to_u64() << 16) } else { word[at + 2].to_u64() | (word[at + 3].to_u64() << 8) | (word[at + 4].to_u64() << 16) | (word[at + 5].to_u64() << 24) }
+            off = if wide { off / 2 } else { off }
+            for _ in 0..n {
+                if off + 1 >= word.len() || word[off] > 1 { fail .BadCodec }
+                off += segment(word, off, mut out)?
+            }
+            at += need
+        } else if k < 2 {
+            at += segment(word, at, mut out)?
+        } else {
+            fail .BadCodec
+        }
+    }
+    if out.len() == 0 { fail .BadCodec }
+    out
+}
+
+/// A run of values or a line. Returns the words it used.
+priv fn segment(word: Vec<u16>, at: u64, mut out: Vec<u16>) -> u64 fails { Bad } {
+    let n = word[at + 1].to_u64()
+    if out.len() + n > 65536 { fail .BadCodec }
+    if word[at] == 0 {
+        if at + 2 + n > word.len() { fail .BadCodec }
+        for i in 0..n { out.push(word[at + 2 + i]) }
+        return 2 + n
+    }
+    if at + 3 > word.len() || out.len() == 0 { fail .BadCodec }
+    let a = out[out.len() - 1].to_i64()
+    let b = word[at + 2].to_i64()
+    for i in 1..n + 1 { out.push((a + (b - a) * i.to_i64() / n.to_i64()).to_u16()) }
+    3
+}

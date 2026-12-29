@@ -1,0 +1,1077 @@
+namespace bloodicom
+
+// JPEG 2000 Part 1 codestreams: markers, packets, inverse wavelet, colour transform.
+// Not done: POC, PPM/PPT, region of interest (RGN), subsampled components, HTJ2K (Part 15).
+
+@derive(Copy)
+struct Cod {
+    prog: u32 = 0
+    layers: u32 = 1
+    mct: bool = false
+    levels: u64 = 0
+    cbw: u64 = 6
+    cbh: u64 = 6
+    style: u32 = 0
+    rev: bool = true
+    sop: bool = false
+    eph: bool = false
+    pp: [u8; 33]
+}
+
+@derive(Copy)
+struct Qcd {
+    style: u32 = 0
+    guard: u32 = 0
+    eps: [u8; 97]
+    mu: [u16; 97]
+    count: u64 = 0
+}
+
+struct Part {
+    tile: u64
+    at: u64
+    len: u64
+}
+
+struct Tile {
+    cod: Vec<Cod>
+    qcd: Vec<Qcd>
+}
+
+struct Node {
+    value: u32
+    low: u32
+    parent: u32
+}
+
+@derive(Copy)
+struct Band {
+    x0: u64
+    y0: u64
+    x1: u64
+    y1: u64
+    orient: u64
+    dx: u64
+    dy: u64
+    bps: u32
+    step: f32
+}
+
+@derive(Copy)
+struct Res {
+    x0: u64
+    y0: u64
+    x1: u64
+    y1: u64
+    ppx: u64
+    ppy: u64
+    pw: u64
+    ph: u64
+}
+
+/// One precinct's share of one band.
+@derive(Copy)
+struct PBand {
+    band: u32
+    cw: u32
+    ch: u32
+    first: u32
+    incl: u32
+    zero: u32
+}
+
+struct Prec {
+    c: u64
+    r: u64
+    p: u64
+    x: u64
+    y: u64
+    bands: [PBand; 3]
+    nb: u64
+}
+
+@derive(Copy)
+struct Cblk {
+    x0: u32
+    y0: u32
+    w: u32
+    h: u32
+    band: u32
+    zero: u32
+    lblock: u32
+    passes: u32
+    /// Passes already in the open segment, and how many it may hold.
+    seg_n: u32
+    seg_max: u32
+    head: u32
+    tail: u32
+}
+
+/// A run of bytes for a block. `fresh` opens a new coding segment.
+struct Chunk {
+    next: u32
+    at: u64
+    len: u32
+    passes: u32
+    fresh: bool
+}
+
+const NIL: u32 = 0xFFFF_FFFF
+
+@inline
+priv fn cdiv(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+/// ceil((a - off) / 2^n) for a >= 0, floored at 0.
+priv fn bdiv(a: u64, off: u64, n: u64) -> u64 {
+    if a <= off { return 0 }
+    (a - off + (1u64 << n) - 1) >> n
+}
+
+// ---- Tag trees -------------------------------------------------------------
+
+/// Add a tree of w x h leaves to `nodes`; leaves come first. Returns the first leaf's index.
+priv fn add_tree(mut nodes: Vec<Node>, w: u64, h: u64) -> u32 {
+    let base = nodes.len()
+    let lw = w
+    let lh = h
+    let at = base
+    while true {
+        let up = at + lw * lh
+        let top = lw * lh <= 1
+        let nw = (lw + 1) / 2
+        for y in 0..lh {
+            for x in 0..lw {
+                let parent = if top { NIL } else { (up + (y / 2) * nw + x / 2).to_u32() }
+                nodes.push(Node { value: 0x7FFF_FFFF, low: 0, parent })
+            }
+        }
+        if top { break }
+        at = up
+        lw = nw
+        lh = (lh + 1) / 2
+    }
+    base.to_u32()
+}
+
+/// Packet header bits: after FF only seven.
+@derive(Copy)
+struct PBits {
+    at: u64
+    cur: u32
+    ct: u32
+    over: bool
+}
+
+priv fn PBits.bit(mut b: PBits, d: [u8]) -> u32 {
+    if b.ct == 0 {
+        let was = b.cur
+        if b.at < d.len() {
+            b.cur = d[b.at].to_u32()
+            b.at += 1
+        } else {
+            b.cur = 0
+            b.over = true
+        }
+        b.ct = if was == 0xFF { 7 } else { 8 }
+    }
+    b.ct -= 1
+    (b.cur >> b.ct) & 1
+}
+
+priv fn PBits.bits(mut b: PBits, d: [u8], n: u32) -> u32 {
+    let v: u32 = 0
+    for _ in 0..n { v = (v << 1) | b.bit(d) }
+    v
+}
+
+/// Tag-tree test: is the leaf's value below `t`?
+priv fn tag(mut nodes: Vec<Node>, leaf: u32, t: u32, mut b: PBits, d: [u8]) -> bool {
+    let path = [0u32; 20]
+    let n: u64 = 0
+    let k = leaf
+    while k != NIL && n < 20 {
+        path[n] = k
+        n += 1
+        k = nodes[k.to_u64()].parent
+    }
+    let low: u32 = 0
+    while n > 0 {
+        n -= 1
+        let i = path[n].to_u64()
+        if nodes[i].low > low { low = nodes[i].low }
+        while low < t && low < nodes[i].value {
+            if b.bit(d) == 1 { nodes[i].value = low } else { low += 1 }
+            if b.over { return false }
+        }
+        nodes[i].low = low
+    }
+    nodes[leaf.to_u64()].value < t
+}
+
+// ---- Markers ---------------------------------------------------------------
+
+priv fn read_spcod(d: [u8], at: u64, end: u64, custom: bool, mut c: Cod) fails { Bad } {
+    if at + 5 > end { fail .BadCodec }
+    c.levels = d[at].to_u64()
+    if c.levels > 32 { fail .BadCodec }
+    c.cbw = (d[at + 1] & 15).to_u64() + 2
+    c.cbh = (d[at + 2] & 15).to_u64() + 2
+    if c.cbw > 10 || c.cbh > 10 || c.cbw + c.cbh > 12 { fail .BadCodec }
+    c.style = d[at + 3].to_u32()
+    if (c.style & 0xC0) != 0 { fail .UnsupportedCodec }
+    c.rev = d[at + 4] == 1
+    if d[at + 4] > 1 { fail .BadCodec }
+    c.pp = [0xFFu8; 33]
+    if custom {
+        if at + 5 + c.levels + 1 > end { fail .BadCodec }
+        for i in 0..c.levels + 1 {
+            c.pp[i] = d[at + 5 + i]
+            if i > 0 && ((c.pp[i] & 15) == 0 || (c.pp[i] >> 4) == 0) { fail .BadCodec }
+        }
+    }
+}
+
+priv fn read_q(d: [u8], at: u64, end: u64, mut q: Qcd) fails { Bad } {
+    if at >= end { fail .BadCodec }
+    q.style = (d[at] & 31).to_u32()
+    q.guard = (d[at] >> 5).to_u32()
+    let n: u64 = 0
+    let p = at + 1
+    if q.style == 0 {
+        while p < end && n < 97 {
+            q.eps[n] = d[p] >> 3
+            q.mu[n] = 0
+            n += 1
+            p += 1
+        }
+    } else if q.style <= 2 {
+        while p + 1 < end && n < 97 {
+            let v = u16_at(d, p, true)
+            q.eps[n] = (v >> 11).to_u8()
+            q.mu[n] = (v & 0x7FF).to_u16()
+            n += 1
+            p += 2
+        }
+    } else {
+        fail .BadCodec
+    }
+    if n == 0 { fail .BadCodec }
+    q.count = n
+}
+
+/// COD, COC, QCD, QCC inside a main or tile-part header.
+priv fn coding(d: [u8], m: u32, body: u64, end: u64, nc: u64, mut t: Tile, mut own: [bool; 8]) fails { Bad } {
+    if m == 0xFF52 {
+        if body + 10 > end { fail .BadCodec }
+        let s = d[body]
+        for c in 0..nc {
+            t.cod[c].sop = (s & 2) != 0
+            t.cod[c].eph = (s & 4) != 0
+            t.cod[c].prog = d[body + 1].to_u32()
+            t.cod[c].layers = u16_at(d, body + 2, true)
+            t.cod[c].mct = d[body + 4] != 0
+            if !own[c & 3] { read_spcod(d, body + 5, end, (s & 1) != 0, mut t.cod[c])? }
+        }
+        if t.cod[0].prog > 4 || t.cod[0].layers == 0 { fail .BadCodec }
+    } else if m == 0xFF53 {
+        let c = d[body].to_u64()
+        if c >= nc || body + 7 > end { fail .BadCodec }
+        read_spcod(d, body + 2, end, (d[body + 1] & 1) != 0, mut t.cod[c])?
+        own[c & 3] = true
+    } else if m == 0xFF5C {
+        for c in 0..nc { if !own[4 + (c & 3)] { read_q(d, body, end, mut t.qcd[c])? } }
+    } else if m == 0xFF5D {
+        let c = d[body].to_u64()
+        if c >= nc { fail .BadCodec }
+        read_q(d, body + 1, end, mut t.qcd[c])?
+        own[4 + (c & 3)] = true
+    } else if m == 0xFF5F || m == 0xFF60 || m == 0xFF61 || m == 0xFF5E {
+        fail .UnsupportedCodec
+    }
+}
+
+/// How much of the work to do. The code blocks are independent and are most of the cost, so they can be
+/// shared out in `n` runs of about equal compressed size:
+///   `Size`  adds up the room each run needs: `sizes[k]` values in the pile, `sizes[n + k]` bytes of orders;
+///   `Order` writes the orders, one run after another: all that a helper needs, with no file to parse;
+///   `Join`  takes the pile (the runs' results in order) in place of decoding.
+/// `work` turns one run of orders into its piece of the pile.
+@derive(Copy)
+pub enum Mode { All, Size, Order, Join }
+
+@derive(Copy)
+pub struct Job {
+    pub mode: Mode
+    pub n: u64 = 1
+    /// Place in the pile or the orders, compressed bytes in earlier tiles, and compressed bytes in all.
+    at: u64 = 0
+    before: u64 = 0
+    total: u64 = 1
+}
+
+const HEAD: u64 = 12
+const PIECE: u64 = 8
+
+/// Bytes of order for a block: HEAD, PIECE for every chunk, then the chunks' bytes.
+priv fn order_len(b: Cblk, chunks: Vec<Chunk>) -> u64 {
+    let n = HEAD
+    let k = b.head
+    while k != NIL {
+        n += PIECE + chunks[k.to_u64()].len.to_u64()
+        k = chunks[k.to_u64()].next
+    }
+    n
+}
+
+priv fn put32(mut o: [u8], at: u64, v: u32) {
+    for i in 0..4u64 { o[at + i] = (v >> (8 * i.to_u32())).to_u8() }
+}
+
+/// `o` has exactly `order_len` bytes.
+priv fn write_order(d: [u8], b: Cblk, orient: u64, bps: u32, style: u32, chunks: Vec<Chunk>, mut o: [u8]) {
+    let n: u32 = 0
+    let k = b.head
+    let at = HEAD
+    while k != NIL {
+        let c = chunks[k.to_u64()]
+        put32(mut o, at, c.len)
+        put32(mut o, at + 4, (c.passes & 0xFFFF) | (if c.fresh { 0x1_0000 } else { 0 }))
+        at += PIECE
+        n += 1
+        k = c.next
+    }
+    put32(mut o, 0, b.w | (b.h << 16))
+    put32(mut o, 4, orient.to_u32() | (bps << 8) | (style << 16))
+    put32(mut o, 8, n)
+    k = b.head
+    while k != NIL {
+        let c = chunks[k.to_u64()]
+        let l = c.len.to_u64()
+        let _ = std.slice.copy_from<u8>(mut o[at..at + l], d[c.at..c.at + l])
+        at += l
+        k = c.next
+    }
+}
+
+/// Decode a run of orders into `pile`, which it must fill exactly.
+pub fn work(o: [u8], mut pile: [i16]) fails { Bad } {
+    let t1 = T1.new()
+    let at: u64 = 0
+    let to: u64 = 0
+    while at < o.len() {
+        if at + HEAD > o.len() { fail .Truncated }
+        let wh = u32_at(o, at, false)
+        let how = u32_at(o, at + 4, false)
+        let n = u32_at(o, at + 8, false).to_u64()
+        let w = (wh & 0xFFFF).to_u64()
+        let h = (wh >> 16).to_u64()
+        let bps = (how >> 8) & 255
+        let orient = (how & 3).to_u64()
+        let area = w * h
+        if area == 0 || area > 4096 || bps == 0 || bps > 30 { fail .BadCodec }
+        let list = at + HEAD
+        if n * PIECE > o.len() - list { fail .Truncated }
+        let from = list + n * PIECE
+        t1.open(w, h)
+        t1.buf.clear()
+        let first: u32 = 0
+        let have: u32 = 0
+        for i in 0..n {
+            let l = u32_at(o, list + i * PIECE, false).to_u64()
+            let p = u32_at(o, list + i * PIECE + 4, false)
+            if l > o.len() - from { fail .Truncated }
+            if (p >> 16) != 0 && have > 0 {
+                t1.passes(w, h, orient, bps, first, have, how >> 16)
+                first += have
+                have = 0
+                t1.buf.clear()
+            }
+            t1.buf.push_bytes(o[from..from + l])
+            have += p & 0xFFFF
+            from += l
+        }
+        t1.passes(w, h, orient, bps, first, have, how >> 16)
+        let room = if bps <= SLIM { area } else { 2 * area }
+        if to + room > pile.len() { fail .BufferTooSmall }
+        pack(t1.data[0..area], mut pile[to..to + room])
+        to += room
+        at = from
+    }
+    if to != pile.len() { fail .BadCodec }
+}
+
+/// Blocks with at most this many bit planes are kept as one i16 per value in the pile, others as two.
+const SLIM: u32 = 14
+
+pub fn j2k(all: [u8], w: u64, h: u64, nc: u64, mut out: [u16]) fails { Bad } {
+    if out.len() < w * h * nc { fail .BufferTooSmall }
+    let sizes = [0u32; 1]
+    let orders = [0u8; 1]
+    let pile = [0i16; 1]
+    j2k_job(all, w, h, nc, Job { mode: .All }, mut sizes, mut orders, mut pile, mut out)?
+}
+
+pub fn j2k_job(all: [u8], w: u64, h: u64, nc: u64, job0: Job, mut sizes: [u32], mut orders: [u8], mut pile: [i16], mut out: [u16]) fails { Bad } {
+    let job = job0
+    if job.n == 0 || (job.mode is .Size && sizes.len() < 2 * job.n) { fail .BufferTooSmall }
+    // Some writers wrap the codestream in a JP2 box file.
+    let s0: u64 = 0
+    if all.len() > 12 && u32_at(all, 0, true) == 12 && u32_at(all, 4, true) == 0x6A50_2020 {
+        while s0 + 4 <= all.len() && u32_at(all, s0, true) != 0xFF4F_FF51 { s0 += 1 }
+    }
+    let d = all[s0..]
+    if d.len() < 45 || u32_at(d, 0, true) != 0xFF4F_FF51 { fail .BadCodec }
+    let len = u16_at(d, 4, true).to_u64()
+    if len < 41 || 4 + len > d.len() { fail .BadCodec }
+    if (u16_at(d, 6, true) & 0x4000) != 0 { fail .UnsupportedCodec }
+    let xs = u32_at(d, 8, true).to_u64()
+    let ys = u32_at(d, 12, true).to_u64()
+    let xo = u32_at(d, 16, true).to_u64()
+    let yo = u32_at(d, 20, true).to_u64()
+    let tw = u32_at(d, 24, true).to_u64()
+    let th = u32_at(d, 28, true).to_u64()
+    let tx = u32_at(d, 32, true).to_u64()
+    let ty = u32_at(d, 36, true).to_u64()
+    let n = u16_at(d, 40, true).to_u64()
+    if n != nc || nc > 4 || len < 38 + 3 * n { fail .BadSize }
+    if xs <= xo || ys <= yo || xs - xo != w || ys - yo != h { fail .BadSize }
+    if xs > 0x7FFF_FFFF || ys > 0x7FFF_FFFF { fail .BadSize }
+    if tw == 0 || th == 0 || tx > xo || ty > yo || tx + tw <= xo || ty + th <= yo { fail .BadCodec }
+    let prec = [0u64; 4]
+    let sgn = [false; 4]
+    for c in 0..nc {
+        let s = d[42 + 3 * c]
+        prec[c] = (s & 127).to_u64() + 1
+        sgn[c] = (s & 128) != 0
+        if prec[c] > 16 { fail .UnsupportedPixels }
+        if d[43 + 3 * c] != 1 || d[44 + 3 * c] != 1 { fail .UnsupportedCodec }
+    }
+    let ntx = cdiv(xs - tx, tw)
+    let nty = cdiv(ys - ty, th)
+    if ntx * nty > 65_535 { fail .BadCodec }
+    let main = Tile { cod: [], qcd: [] }
+    for _ in 0..nc {
+        main.cod.push(Cod { pp: [0xFFu8; 33] })
+        main.qcd.push(Qcd { eps: [0u8; 97], mu: [0u16; 97] })
+    }
+    let own = [false; 8]
+    let seen_cod = false
+    let seen_qcd = false
+    let at = 4 + len
+    // Main header.
+    while true {
+        if at + 4 > d.len() { fail .Truncated }
+        let m = u16_at(d, at, true)
+        if m == 0xFF90 { break }
+        if m < 0xFF00 { fail .BadCodec }
+        let l = u16_at(d, at + 2, true).to_u64()
+        if l < 2 || at + 2 + l > d.len() { fail .Truncated }
+        if l > 2 { coding(d, m, at + 4, at + 2 + l, nc, mut main, mut own)? }
+        if m == 0xFF52 { seen_cod = true }
+        if m == 0xFF5C { seen_qcd = true }
+        at += 2 + l
+    }
+    if !seen_cod || !seen_qcd { fail .BadCodec }
+    // Tile parts, gathered first so a tile split in several parts can be joined.
+    let parts: Vec<Part> = []
+    let special: Vec<Option<Tile>> = []
+    for _ in 0..ntx * nty { special.push(.None) }
+    while at + 12 <= d.len() && u16_at(d, at, true) == 0xFF90 {
+        let t = u16_at(d, at + 4, true).to_u64()
+        let psot = u32_at(d, at + 6, true).to_u64()
+        if t >= ntx * nty { fail .BadCodec }
+        let stop = if psot == 0 { d.len() } else { std.num.min(at + psot, d.len()) }
+        let q = at + 12
+        let tile_own = [false; 8]
+        while true {
+            if q + 2 > stop { fail .Truncated }
+            let m = u16_at(d, q, true)
+            if m == 0xFF93 { break }
+            let l = u16_at(d, q + 2, true).to_u64()
+            if l < 2 || q + 2 + l > stop { fail .Truncated }
+            if l > 2 && (m == 0xFF52 || m == 0xFF53 || m == 0xFF5C || m == 0xFF5D) {
+                if special[t].is_none() { special[t] = .Some(Tile { cod: main.cod.clone(), qcd: main.qcd.clone() }) }
+                let own_tile = std.mem.replace(mut special[t], .None)
+                if own_tile is .Some(cur) {
+                    let c2 = Tile { cod: cur.cod.clone(), qcd: cur.qcd.clone() }
+                    coding(d, m, q + 4, q + 2 + l, nc, mut c2, mut tile_own)?
+                    special[t] = .Some(c2)
+                }
+            } else if m == 0xFF5F || m == 0xFF61 || m == 0xFF5E {
+                fail .UnsupportedCodec
+            }
+            q += 2 + l
+        }
+        parts.push(Part { tile: t, at: q + 2, len: stop - std.num.min(q + 2, stop) })
+        if psot != 0 && psot < 14 { fail .BadCodec }
+        at = stop
+    }
+    for p in parts { job.total += p.len }
+    let t1 = T1.new()
+    for t in 0..ntx * nty {
+        let px = t % ntx
+        let py = t / ntx
+        let g = TileGrid {
+            x0: std.num.max(tx + px * tw, xo),
+            y0: std.num.max(ty + py * th, yo),
+            x1: std.num.min(tx + (px + 1) * tw, xs),
+            y1: std.num.min(ty + (py + 1) * th, ys),
+        }
+        let count: u64 = 0
+        let only: u64 = 0
+        for i in 0..parts.len() {
+            if parts[i].tile == t {
+                count += 1
+                only = i
+            }
+        }
+        if count == 0 { fail .Truncated }
+        let use = if special[t] is .Some(s) { Tile { cod: s.cod.clone(), qcd: s.qcd.clone() } } else { Tile { cod: main.cod.clone(), qcd: main.qcd.clone() } }
+        let dst = Dst { w, nc, ox: g.x0 - xo, oy: g.y0 - yo, prec, sgn }
+        if count == 1 {
+            tile(d[parts[only].at..parts[only].at + parts[only].len], g, use, dst, mut job, mut t1, mut sizes, mut orders, mut pile, mut out)?
+            job.before += parts[only].len
+        } else {
+            let join = std.bytes.Bytes.new()
+            for p in parts { if p.tile == t { join.push_bytes(d[p.at..p.at + p.len]) } }
+            tile(join.view_of(), g, use, dst, mut job, mut t1, mut sizes, mut orders, mut pile, mut out)?
+            job.before += join.len()
+        }
+    }
+}
+
+@derive(Copy)
+struct TileGrid {
+    x0: u64
+    y0: u64
+    x1: u64
+    y1: u64
+}
+
+@derive(Copy)
+struct Dst {
+    w: u64
+    nc: u64
+    ox: u64
+    oy: u64
+    prec: [u64; 4]
+    sgn: [bool; 4]
+}
+
+// ---- One tile --------------------------------------------------------------
+
+priv fn floor_log2(x: u32) -> u32 { 31 - std.u32.leading_zeros(x | 1) }
+
+priv fn tile(d: [u8], g: TileGrid, t: Tile, dst: Dst, mut job: Job, mut t1: T1, mut sizes: [u32], mut orders: [u8], mut pile: [i16], mut out: [u16]) fails { Bad } {
+    let nc = dst.nc
+    let tw = g.x1 - g.x0
+    let th = g.y1 - g.y0
+    let nodes: Vec<Node> = []
+    let bands: Vec<Band> = []
+    let res: Vec<Res> = []
+    let res_at = [0u64; 5]
+    let precs: Vec<Prec> = []
+    let blocks: Vec<Cblk> = []
+    for c in 0..nc {
+        res_at[c] = res.len()
+        let cod = t.cod[c]
+        let q = t.qcd[c]
+        let L = cod.levels
+        if (cod.rev && q.style != 0) || (!cod.rev && q.style == 0) { fail .BadCodec }
+        if q.style != 1 && q.count < 3 * L + 1 { fail .BadCodec }
+        for r in 0..L + 1 {
+            let n = L - r
+            let o = Res {
+                x0: bdiv(g.x0, 0, n),
+                y0: bdiv(g.y0, 0, n),
+                x1: bdiv(g.x1, 0, n),
+                y1: bdiv(g.y1, 0, n),
+                ppx: (cod.pp[r] & 15).to_u64(),
+                ppy: (cod.pp[r] >> 4).to_u64(),
+                pw: 0,
+                ph: 0,
+            }
+            if o.x1 > o.x0 { o.pw = bdiv(o.x1, 0, o.ppx) - (o.x0 >> o.ppx) }
+            if o.y1 > o.y0 { o.ph = bdiv(o.y1, 0, o.ppy) - (o.y0 >> o.ppy) }
+            let b0 = bands.len()
+            let nb: u64 = if r == 0 { 1 } else { 3 }
+            for k in 0..nb {
+                let orient: u64 = if r == 0 { 0 } else { k + 1 }
+                let lev = if r == 0 { L } else { L - r + 1 }
+                let half = if lev > 0 { 1u64 << (lev - 1) } else { 0 }
+                let ox = if (orient & 1) != 0 { half } else { 0 }
+                let oy = if (orient & 2) != 0 { half } else { 0 }
+                let bi = if r == 0 { 0 } else { 3 * (r - 1) + 1 + k }
+                let e = if q.style == 1 {
+                    // Derived: one exponent, one less per level up.
+                    let e0 = q.eps[0].to_i64()
+                    e0 - (if r == 0 { 0 } else { r.to_i64() - 1 })
+                } else {
+                    q.eps[bi].to_i64()
+                }
+                let mu = if q.style == 1 { q.mu[0] } else { q.mu[bi] }
+                let gain: i64 = if orient == 0 { 0 } else if orient == 3 { 2 } else { 1 }
+                let step = 1.0f64 + mu.to_f64() / 2048.0
+                let sh = dst.prec[c].to_i64() + gain - e
+                for _ in 0..std.num.max(sh, 0) { step = step * 2.0 }
+                for _ in 0..std.num.max(0 - sh, 0) { step = step * 0.5 }
+                let bps = q.guard.to_i64() + e - 1
+                let prev_w = if r == 0 { 0 } else { bdiv(g.x1, 0, n + 1) - bdiv(g.x0, 0, n + 1) }
+                let prev_h = if r == 0 { 0 } else { bdiv(g.y1, 0, n + 1) - bdiv(g.y0, 0, n + 1) }
+                bands.push(Band {
+                    x0: bdiv(g.x0, ox, lev),
+                    y0: bdiv(g.y0, oy, lev),
+                    x1: bdiv(g.x1, ox, lev),
+                    y1: bdiv(g.y1, oy, lev),
+                    orient,
+                    dx: if (orient & 1) != 0 { prev_w } else { 0 },
+                    dy: if (orient & 2) != 0 { prev_h } else { 0 },
+                    bps: std.num.clamp(bps, 0, 63).to_u32(),
+                    step: step.to_f32(),
+                })
+            }
+            if o.pw * o.ph > 1_000_000 { fail .BadCodec }
+            for p in 0..o.pw * o.ph {
+                let gx = (o.x0 >> o.ppx) + p % o.pw
+                let gy = (o.y0 >> o.ppy) + p / o.pw
+                let none = PBand { band: 0, cw: 0, ch: 0, first: 0, incl: 0, zero: 0 }
+                let pr = Prec {
+                    c,
+                    r,
+                    p,
+                    x: std.num.max((gx << o.ppx) << n, g.x0),
+                    y: std.num.max((gy << o.ppy) << n, g.y0),
+                    bands: [none, none, none],
+                    nb,
+                }
+                let down: u64 = if r == 0 { 0 } else { 1 }
+                let pbx = o.ppx - std.num.min(down, o.ppx)
+                let pby = o.ppy - std.num.min(down, o.ppy)
+                let cw = std.num.min(cod.cbw, pbx)
+                let ch = std.num.min(cod.cbh, pby)
+                for k in 0..nb {
+                    let bn = bands[b0 + k]
+                    let x0 = std.num.max(gx << pbx, bn.x0)
+                    let y0 = std.num.max(gy << pby, bn.y0)
+                    let x1 = std.num.min((gx + 1) << pbx, bn.x1)
+                    let y1 = std.num.min((gy + 1) << pby, bn.y1)
+                    if x1 <= x0 || y1 <= y0 { continue }
+                    let cx0 = x0 >> cw
+                    let cy0 = y0 >> ch
+                    let nx = bdiv(x1, 0, cw) - cx0
+                    let ny = bdiv(y1, 0, ch) - cy0
+                    if blocks.len() + nx * ny > 8_000_000 { fail .BadCodec }
+                    pr.bands[k] = PBand {
+                        band: (b0 + k).to_u32(),
+                        cw: nx.to_u32(),
+                        ch: ny.to_u32(),
+                        first: blocks.len().to_u32(),
+                        incl: add_tree(mut nodes, nx, ny),
+                        zero: add_tree(mut nodes, nx, ny),
+                    }
+                    for j in 0..ny {
+                        for i in 0..nx {
+                            let bx0 = std.num.max((cx0 + i) << cw, x0)
+                            let by0 = std.num.max((cy0 + j) << ch, y0)
+                            let bx1 = std.num.min((cx0 + i + 1) << cw, x1)
+                            let by1 = std.num.min((cy0 + j + 1) << ch, y1)
+                            blocks.push(Cblk {
+                                x0: (bx0 - bn.x0 + bn.dx).to_u32(),
+                                y0: (by0 - bn.y0 + bn.dy).to_u32(),
+                                w: (bx1 - bx0).to_u32(),
+                                h: (by1 - by0).to_u32(),
+                                band: (b0 + k).to_u32(),
+                                zero: 0,
+                                lblock: 3,
+                                passes: 0,
+                                seg_n: 0,
+                                seg_max: 0,
+                                head: NIL,
+                                tail: NIL,
+                            })
+                        }
+                    }
+                }
+                precs.push(pr)
+            }
+            res.push(o)
+        }
+    }
+    res_at[nc] = res.len()
+    // Packet order: sort the precincts by the progression's key, layers innermost or outermost.
+    let prog = t.cod[0].prog
+    let order: Vec<u64> = []
+    for i in 0..precs.len() { order.push(i) }
+    order.sort_by() { (a: u64, b: u64) -> Ordering => before(prog, precs[a], precs[b]) }
+    let chunks: Vec<Chunk> = []
+    let at: u64 = 0
+    let layers = t.cod[0].layers
+    let short = false
+    if prog == 0 {
+        for l in 0..layers {
+            for i in order {
+                if at >= d.len() {
+                    short = true
+                    break
+                }
+                at = packet(d, at, l, t.cod[precs[i].c], precs[i], mut nodes, mut blocks, mut chunks)?
+            }
+        }
+    } else if prog == 1 {
+        let i: u64 = 0
+        while i < order.len() {
+            let j = i
+            while j < order.len() && precs[order[j]].r == precs[order[i]].r { j += 1 }
+            for l in 0..layers {
+                for k in i..j {
+                    if at >= d.len() {
+                        short = true
+                        break
+                    }
+                    let p = order[k]
+                    at = packet(d, at, l, t.cod[precs[p].c], precs[p], mut nodes, mut blocks, mut chunks)?
+                }
+            }
+            i = j
+        }
+    } else {
+        for i in order {
+            for l in 0..layers {
+                if at >= d.len() {
+                    short = true
+                    break
+                }
+                at = packet(d, at, l, t.cod[precs[i].c], precs[i], mut nodes, mut blocks, mut chunks)?
+            }
+        }
+    }
+    // Running out of bytes before the first layer is complete means a cut-off file.
+    if short { fail .Truncated }
+    // Blocks to coefficients, component by component. Colour needs all three at once.
+    let mct = nc == 3 && t.cod[0].mct
+    let whole = job.mode is .All || job.mode is .Join
+    let spent = job.before
+    let ints: Vec<Vec<i32>> = []
+    let reals: Vec<Vec<f32>> = []
+    for c in 0..nc {
+        let cod = t.cod[c]
+        if tw * th > MAX_PIXELS { fail .BadSize }
+        let bi = if cod.rev && whole { Vec.filled<i32>(tw * th, 0) } else { [] }
+        let br: Vec<f32> = if cod.rev || !whole { [] } else { Vec.filled<f32>(tw * th, 0.0) }
+        for p in precs {
+            if p.c != c { continue }
+            for k in 0..p.nb {
+                let pb = p.bands[k]
+                for i in 0..(pb.cw * pb.ch).to_u64() {
+                    let b = blocks[pb.first.to_u64() + i]
+                    if b.passes == 0 { continue }
+                    let bn = bands[b.band.to_u64()]
+                    if b.zero >= bn.bps { fail .BadCodec }
+                    let bps = bn.bps - b.zero
+                    if bps > 30 { fail .UnsupportedCodec }
+                    let bw = b.w.to_u64()
+                    let area = bw * b.h.to_u64()
+                    let room = if bps <= SLIM { area } else { 2 * area }
+                    let mine = std.num.min(spent * job.n / job.total, job.n - 1)
+                    spent += weight(b, chunks)
+                    match job.mode {
+                        .All => block_passes(d, b, bn.orient, bps, cod.style, chunks, mut t1),
+                        .Size => {
+                            sizes[mine] = sizes[mine].saturating_add(room.to_u32())
+                            sizes[job.n + mine] = sizes[job.n + mine].saturating_add(order_len(b, chunks).to_u32())
+                            continue
+                        },
+                        .Order => {
+                            let l = order_len(b, chunks)
+                            if job.at + l > orders.len() { fail .BufferTooSmall }
+                            write_order(d, b, bn.orient, bps, cod.style, chunks, mut orders[job.at..job.at + l])
+                            job.at += l
+                            continue
+                        },
+                        .Join => {
+                            if job.at + room > pile.len() { fail .BufferTooSmall }
+                            unpack(pile[job.at..job.at + room], mut t1.data[0..area])
+                            job.at += room
+                        },
+                    }
+                    let o = b.y0.to_u64() * tw + b.x0.to_u64()
+                    if cod.rev {
+                        for y in 0..b.h.to_u64() { halve(t1.data[y * bw..(y + 1) * bw], mut bi.items.slice_mut(o + y * tw, o + y * tw + bw)) }
+                    } else {
+                        let s = bn.step * 0.5
+                        for y in 0..b.h.to_u64() { scale(t1.data[y * bw..(y + 1) * bw], s, mut br.items.slice_mut(o + y * tw, o + y * tw + bw)) }
+                    }
+                }
+            }
+        }
+        if !whole { continue }
+        for r in 1..cod.levels + 1 {
+            let o = res[res_at[c] + r]
+            let lo = res[res_at[c] + r - 1]
+            if cod.rev {
+                unwave53(mut bi, tw, o, lo.x1 - lo.x0, lo.y1 - lo.y0)
+            } else {
+                unwave97(mut br, tw, o, lo.x1 - lo.x0, lo.y1 - lo.y0)
+            }
+        }
+        if mct {
+            ints.push(move bi)
+            reals.push(move br)
+        } else if cod.rev {
+            for y in 0..th { emit_i(bi.view_of()[y * tw..(y + 1) * tw], dst, c, (dst.oy + y) * dst.w + dst.ox, mut out) }
+        } else {
+            for y in 0..th { emit_f(br.view_of()[y * tw..(y + 1) * tw], dst, c, (dst.oy + y) * dst.w + dst.ox, mut out) }
+        }
+    }
+    if mct && whole {
+        if t.cod[0].rev != t.cod[1].rev || t.cod[0].rev != t.cod[2].rev { fail .BadCodec }
+        for i in 0..tw * th {
+            if t.cod[0].rev {
+                let y = ints[0][i]
+                let u = ints[1][i]
+                let v = ints[2][i]
+                let gr = y.wrapping_sub(u.wrapping_add(v) >> 2)
+                ints[0][i] = v.wrapping_add(gr)
+                ints[1][i] = gr
+                ints[2][i] = u.wrapping_add(gr)
+            } else {
+                let y = reals[0][i]
+                let u = reals[1][i]
+                let v = reals[2][i]
+                reals[0][i] = y + 1.402 * v
+                reals[1][i] = y - 0.344136 * u - 0.714136 * v
+                reals[2][i] = y + 1.772 * u
+            }
+        }
+        for c in 0..nc {
+            for y in 0..th {
+                let o = (dst.oy + y) * dst.w + dst.ox
+                if t.cod[0].rev { emit_i(ints[c].view_of()[y * tw..(y + 1) * tw], dst, c, o, mut out) } else { emit_f(reals[c].view_of()[y * tw..(y + 1) * tw], dst, c, o, mut out) }
+            }
+        }
+    }
+}
+
+priv fn before(prog: u32, a: Prec, b: Prec) -> Ordering {
+    let ka: [u64; 5] = keys(prog, a)
+    let kb: [u64; 5] = keys(prog, b)
+    for i in 0..5u64 {
+        if ka[i] != kb[i] { return if ka[i] < kb[i] { .Less } else { .Greater } }
+    }
+    .Equal
+}
+
+priv fn keys(prog: u32, a: Prec) -> [u64; 5] {
+    match prog {
+        0 => [a.r, a.c, a.p, 0, 0],
+        1 => [a.r, a.c, a.p, 0, 0],
+        2 => [a.r, a.y, a.x, a.c, a.p],
+        3 => [a.y, a.x, a.c, a.r, a.p],
+        _ => [a.c, a.y, a.x, a.r, a.p],
+    }
+}
+
+priv fn packet(d: [u8], from: u64, layer: u32, cod: Cod, p: Prec, mut nodes: Vec<Node>, mut blocks: Vec<Cblk>, mut chunks: Vec<Chunk>) -> u64 fails { Bad } {
+    let at = from
+    if at + 6 <= d.len() && d[at] == 0xFF && d[at + 1] == 0x91 { at += 6 }
+    let b = PBits { at, cur: 0, ct: 0, over: false }
+    let first = chunks.len()
+    if b.bit(d) == 1 {
+        for k in 0..p.nb {
+            let pb = p.bands[k]
+            for i in 0..pb.cw * pb.ch {
+                let bi = (pb.first + i).to_u64()
+                let fresh = blocks[bi].head == NIL
+                let on = if fresh { tag(mut nodes, pb.incl + i, layer + 1, mut b, d) } else { b.bit(d) == 1 }
+                if b.over { fail .Truncated }
+                if !on { continue }
+                if fresh {
+                    let z: u32 = 1
+                    while !tag(mut nodes, pb.zero + i, z, mut b, d) {
+                        z += 1
+                        if z > 64 || b.over { fail .BadCodec }
+                    }
+                    blocks[bi].zero = z - 1
+                }
+                let n: u32 = 1
+                if b.bit(d) == 1 {
+                    n = 2
+                    if b.bit(d) == 1 {
+                        let v = b.bits(d, 2)
+                        n = 3 + v
+                        if v == 3 {
+                            v = b.bits(d, 5)
+                            n = 6 + v
+                            if v == 31 { n = 37 + b.bits(d, 7) }
+                        }
+                    }
+                }
+                while b.bit(d) == 1 {
+                    blocks[bi].lblock += 1
+                    if blocks[bi].lblock > 32 { fail .BadCodec }
+                }
+                while n > 0 {
+                    let open = false
+                    if blocks[bi].seg_n == blocks[bi].seg_max {
+                        // Work out how many passes the next coding segment holds.
+                        let done = blocks[bi].passes
+                        blocks[bi].seg_max = if (cod.style & TERMALL) != 0 {
+                            1
+                        } else if (cod.style & BYPASS) != 0 {
+                            if done == 0 { 10 } else if (done - 10) % 3 == 0 { 2 } else { 1 }
+                        } else {
+                            1000
+                        }
+                        blocks[bi].seg_n = 0
+                        open = true
+                    }
+                    let take = std.num.min(n, blocks[bi].seg_max - blocks[bi].seg_n)
+                    let width = blocks[bi].lblock + floor_log2(take)
+                    if width > 32 { fail .BadCodec }
+                    let len = b.bits(d, width)
+                    let id = chunks.len().to_u32()
+                    chunks.push(Chunk { next: NIL, at: 0, len, passes: take, fresh: open })
+                    if blocks[bi].head == NIL {
+                        blocks[bi].head = id
+                    } else {
+                        chunks[blocks[bi].tail.to_u64()].next = id
+                    }
+                    blocks[bi].tail = id
+                    blocks[bi].seg_n += take
+                    blocks[bi].passes += take
+                    n -= take
+                }
+                if b.over { fail .Truncated }
+            }
+        }
+    }
+    if b.over { fail .Truncated }
+    at = b.at
+    // A header ending in FF is followed by a stuffed zero byte.
+    if b.cur == 0xFF && at < d.len() { at += 1 }
+    if at + 2 <= d.len() && d[at] == 0xFF && d[at + 1] == 0x92 { at += 2 }
+    for i in first..chunks.len() {
+        let l = chunks[i].len.to_u64()
+        if at + l > d.len() { fail .Truncated }
+        chunks[i].at = at
+        at += l
+    }
+    at
+}
+
+/// Compressed bytes of a block, a fair guess at the time it takes.
+priv fn weight(b: Cblk, chunks: Vec<Chunk>) -> u64 {
+    let n: u64 = 0
+    let k = b.head
+    while k != NIL {
+        n += chunks[k.to_u64()].len.to_u64()
+        k = chunks[k.to_u64()].next
+    }
+    n
+}
+
+/// One i16 per value, or low and high half when `to` has room for two.
+@overflow(wrap)
+priv fn pack(v: [i32], mut to: [i16]) {
+    let n = v.len()
+    if to.len() == n {
+        for i in 0..n { to[i] = v[i].to_i16() }
+    } else if to.len() == 2 * n {
+        for i in 0..n {
+            to[2 * i] = v[i].to_i16()
+            to[2 * i + 1] = (v[i] >> 16).to_i16()
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn unpack(from: [i16], mut v: [i32]) {
+    let n = v.len()
+    if from.len() == n {
+        for i in 0..n { v[i] = from[i].to_i32() }
+    } else if from.len() == 2 * n {
+        for i in 0..n { v[i] = (from[2 * i].to_i32() & 0xFFFF) | (from[2 * i + 1].to_i32() << 16) }
+    }
+}
+
+/// Gather a block's bytes segment by segment and decode them.
+priv fn block_passes(d: [u8], b: Cblk, orient: u64, bps: u32, style: u32, chunks: Vec<Chunk>, mut t1: T1) {
+    let w = b.w.to_u64()
+    let h = b.h.to_u64()
+    t1.open(w, h)
+    let first: u32 = 0
+    let n: u32 = 0
+    let k = b.head
+    t1.buf.clear()
+    while k != NIL {
+        let c = chunks[k.to_u64()]
+        if c.fresh && n > 0 {
+            t1.passes(w, h, orient, bps, first, n, style)
+            first += n
+            n = 0
+            t1.buf.clear()
+        }
+        t1.buf.push_bytes(d[c.at..c.at + c.len.to_u64()])
+        n += c.passes
+        k = c.next
+    }
+    t1.passes(w, h, orient, bps, first, n, style)
+}
+
+// ---- Samples ---------------------------------------------------------------
+
+priv fn halve(src: [i32], mut dst: [i32]) {
+    let n = std.num.min(src.len(), dst.len())
+    for i in 0..n {
+        let v = src[i]
+        dst[i] = (v + ((v >> 31) & 1)) >> 1
+    }
+}
+
+priv fn scale(src: [i32], s: f32, mut dst: [f32]) {
+    let n = std.num.min(src.len(), dst.len())
+    for i in 0..n { dst[i] = src[i].to_f32() * s }
+}
+
+priv fn emit_i(row: [i32], t: Dst, c: u64, at: u64, mut out: [u16]) {
+    let (lo, hi, up) = range_of(t, c)
+    if t.nc == 1 {
+        emit_row(row, lo, hi, up, mut out[at..at + row.len()])
+        return
+    }
+    for x in 0..row.len() { out[(at + x) * t.nc + c] = std.num.clamp(row[x].wrapping_add(up), lo, hi).to_u16() }
+}
+
+priv fn emit_row(row: [i32], lo: i32, hi: i32, up: i32, mut out: [u16]) {
+    let n = std.num.min(row.len(), out.len())
+    for x in 0..n { out[x] = std.num.clamp(row[x].wrapping_add(up), lo, hi).to_u16() }
+}
+
+/// Nearest whole number, ties to even, by adding 1.5 * 2^23 so that the fraction falls off the end.
+@inline(always)
+@overflow(wrap)
+priv fn near_int(x: f32) -> i32 {
+    let c = std.f32.max(std.f32.min(x, 2_000_000.0), -2_000_000.0)
+    std.f32.to_bits(c + 12_582_912.0).to_i32() - 0x4B40_0000
+}
+
+@overflow(wrap)
+priv fn emit_f(row: [f32], t: Dst, c: u64, at: u64, mut out: [u16]) {
+    let (lo, hi, up) = range_of(t, c)
+    if t.nc == 1 {
+        emit_row_f(row, lo, hi, up, mut out[at..at + row.len()])
+        return
+    }
+    for x in 0..row.len() { out[(at + x) * t.nc + c] = std.num.clamp(near_int(row[x]) + up, lo, hi).to_u16() }
+}
+
+@overflow(wrap)
+priv fn emit_row_f(row: [f32], lo: i32, hi: i32, up: i32, mut out: [u16]) {
+    let n = std.num.min(row.len(), out.len())
+    for x in 0..n { out[x] = std.num.clamp(near_int(row[x]) + up, lo, hi).to_u16() }
+}
+
+priv fn range_of(t: Dst, c: u64) -> (i32, i32, i32) {
+    let half = 1i32 << (t.prec[c] - 1).to_i32()
+    if t.sgn[c] { (0 - half, half - 1, 0) } else { (0, 2 * half - 1, half) }
+}

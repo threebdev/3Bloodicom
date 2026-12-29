@@ -1,0 +1,432 @@
+namespace bloodicom
+
+// Pictures out: 8-bit gray or colour as PNG or JPEG, 16-bit gray as PNG. The PNG and JPEG writers are
+// complete here except for deflate, which is Blood's own std.compress.
+
+/// Finished gray (nc 1) or RGB (nc 3) samples, 8 bits each.
+pub struct Picture {
+    pub w: u64
+    pub h: u64
+    pub nc: u64
+    pub data: Vec<u8>
+}
+
+/// How to show a frame.
+@derive(Copy)
+pub struct Look {
+    pub voi: Voi
+    /// Quarter turns clockwise, done after `flip`.
+    pub turn: u64 = 0
+    /// Mirror left and right.
+    pub flip: bool = false
+    pub overlays: bool = false
+}
+
+/// Decoded values to a finished picture, at full size.
+pub fn picture(d: [u8], doc: Doc, g: Groups, frame: u64, px: [u16], look: Look) -> Picture fails { Bad } {
+    let f = doc.info(d)?
+    let n = f.w * f.h
+    if px.len() != n * f.nc { fail .BufferTooSmall }
+    let out = Vec.filled<u8>(n * f.nc, 0)
+    if f.nc == 1 {
+        let lut = Vec.filled<u8>(65536, 0)
+        doc.build_lut(d, g, frame, f, doc.asked(d, look.voi, if look.voi.table > 0 { doc.looks(d, g, frame, f, px).first } else { look.voi }), mut lut)?
+        shade(px, lut, mut out)
+    } else {
+        let s = (std.num.max(f.depth(), 8) - 8).to_u16()
+        for i in 0..out.len() { out[i] = std.num.min(px[i] >> s, 255).to_u8() }
+        if look.voi.invert { for i in 0..out.len() { out[i] = 255 - out[i] } }
+    }
+    if look.overlays {
+        let m = Vec.filled<u8>(n, 0)
+        if overlay_mask(d, doc, frame, mut m)? > 0 {
+            for i in 0..n {
+                if m[i] != 0 { for c in 0..f.nc { out[i * f.nc + c] = 255 } }
+            }
+        }
+    }
+    turned(Picture { w: f.w, h: f.h, nc: f.nc, data: out }, look.turn & 3, look.flip)
+}
+
+@overflow(wrap)
+priv fn shade(px: [u16], lut: [u8], mut out: [u8]) {
+    if lut.len() != 65536 || out.len() != px.len() { return }
+    for i in 0..px.len() { out[i] = lut[px[i].to_u64()] }
+}
+
+/// Where a pixel of the finished picture comes from in one of `w` x `h` that is mirrored, then turned clockwise.
+@inline(always)
+priv fn source(x: u64, y: u64, w: u64, h: u64, turn: u64, flip: bool) -> (u64, u64) {
+    let (sx, sy) = match turn {
+        0 => (x, y),
+        1 => (y, h - 1 - x),
+        2 => (w - 1 - x, h - 1 - y),
+        _ => (w - 1 - y, x),
+    }
+    (if flip { w - 1 - sx } else { sx }, sy)
+}
+
+/// Mirror, then turn clockwise.
+priv fn turned(move p: Picture, turn: u64, flip: bool) -> Picture {
+    if turn == 0 && !flip { return p }
+    let side = (turn & 1) == 1
+    let w = if side { p.h } else { p.w }
+    let h = if side { p.w } else { p.h }
+    let out = Vec.filled<u8>(p.data.len(), 0)
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = source(x, y, p.w, p.h, turn, flip)
+            for c in 0..p.nc { out[(y * w + x) * p.nc + c] = p.data[(sy * p.w + sx) * p.nc + c] }
+        }
+    }
+    Picture { w, h, nc: p.nc, data: out }
+}
+
+/// Gray pictures with 16 bits, mirrored, turned and with overlays as `look` asks. A quarter turn swaps width and height.
+pub fn gray_16(d: [u8], doc: Doc, g: Groups, frame: u64, px: [u16], look: Look) -> Vec<u16> fails { Bad } {
+    let f = doc.info(d)?
+    if f.nc != 1 { fail .UnsupportedPixels }
+    if px.len() != f.w * f.h { fail .BufferTooSmall }
+    let lut = Vec.filled<u16>(65536, 0)
+    doc.build_lut_16(d, g, frame, f, doc.asked(d, look.voi, if look.voi.table > 0 { doc.looks(d, g, frame, f, px).first } else { look.voi }), mut lut)?
+    let mask: Vec<u8> = []
+    if look.overlays {
+        mask = Vec.filled<u8>(px.len(), 0)
+        if overlay_mask(d, doc, frame, mut mask)? == 0 { mask = [] }
+    }
+    let turn = look.turn & 3
+    let side = (turn & 1) == 1
+    let w = if side { f.h } else { f.w }
+    let h = if side { f.w } else { f.h }
+    let out = Vec.filled<u16>(px.len(), 0)
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = source(x, y, f.w, f.h, turn, look.flip)
+            let i = sy * f.w + sx
+            out[y * w + x] = if mask.len() > 0 && mask[i] != 0 { 65535 } else { lut[px[i].to_u64()] }
+        }
+    }
+    out
+}
+
+// ---- PNG ----
+
+priv fn chunk(mut o: std.bytes.Bytes, name: str, body: [u8]) {
+    o.push_u32_be(body.len().to_u32())
+    let at = o.len()
+    o.push_str(name)
+    o.push_bytes(body)
+    let c = std.hash.crc32(o.view_of()[at..])
+    o.push_u32_be(c)
+}
+
+/// PNG from rows of bytes. `bits` is 8 or 16 (big-endian samples). `mm` is the pixel size down and across, 0 if unknown.
+pub fn png(rows: [u8], w: u64, h: u64, nc: u64, bits: u64, mm: (f64, f64)) -> Vec<u8> fails { Bad } {
+    let bpp = nc * bits / 8
+    let line = w * bpp
+    if w == 0 || h == 0 || rows.len() != line * h { fail .BufferTooSmall }
+    let o = std.bytes.Bytes.with_capacity(rows.len() / 2 + 1024)
+    o.push_bytes([0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(w.to_u32())
+    head.push_u32_be(h.to_u32())
+    head.push_bytes([bits.to_u8(), if nc == 3 { 2u8 } else { 0u8 }, 0, 0, 0])
+    chunk(mut o, "IHDR", head.view_of())
+    if mm.0 > 0.0 && mm.1 > 0.0 && mm.0 > 1e-6 && mm.1 > 1e-6 {
+        let p = std.bytes.Bytes.new()
+        p.push_u32_be((1000.0 / mm.1 + 0.5).to_u32())
+        p.push_u32_be((1000.0 / mm.0 + 0.5).to_u32())
+        p.push_byte(1)
+        chunk(mut o, "pHYs", p.view_of())
+    }
+    let raw = Vec.filled<u8>((line + 1) * h, 0)
+    let zero = Vec.filled<u8>(line, 0)
+    for y in 0..h {
+        let cur = rows[y * line..(y + 1) * line]
+        let up = if y > 0 { rows[(y - 1) * line..y * line] } else { zero.view_of() }
+        let at = y * (line + 1)
+        raw[at] = filter(cur, up, bpp, mut raw.items.slice_mut(at + 1, at + 1 + line))
+    }
+    chunk(mut o, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 4))
+    let none: Vec<u8> = []
+    chunk(mut o, "IEND", none)
+    o.into_vec()
+}
+
+/// Pick Sub, Up or Average for a row by the smallest sum of sizes, write it, and return its number.
+@overflow(wrap)
+priv fn filter(cur: [u8], up: [u8], bpp: u64, mut out: [u8]) -> u8 {
+    let n = cur.len()
+    if up.len() != n || out.len() != n || bpp > n { return 0 }
+    let a: u64 = 0
+    let b: u64 = 0
+    let c: u64 = 0
+    // Every fourth byte is enough to choose.
+    let i = bpp
+    while i < n {
+        let v = cur[i]
+        a += size(v - cur[i - bpp])
+        b += size(v - up[i])
+        c += size(v - ((cur[i - bpp].to_u32() + up[i].to_u32()) >> 1).to_u8())
+        i += 4
+    }
+    let best: u8 = if c < a && c < b { 3 } else if b < a { 2 } else { 1 }
+    for j in 0..bpp { out[j] = if best == 1 { cur[j] } else if best == 2 { cur[j] - up[j] } else { cur[j] - (up[j] >> 1) } }
+    if best == 1 {
+        for j in bpp..n { out[j] = cur[j] - cur[j - bpp] }
+    } else if best == 2 {
+        for j in bpp..n { out[j] = cur[j] - up[j] }
+    } else {
+        for j in bpp..n { out[j] = cur[j] - ((cur[j - bpp].to_u32() + up[j].to_u32()) >> 1).to_u8() }
+    }
+    best
+}
+
+@inline(always)
+priv fn size(v: u8) -> u64 { (if v < 128 { v } else { 255 - v }).to_u64() }
+
+// ---- JPEG, baseline, no colour reduction ----
+
+const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+// Quantisation and Huffman tables from ITU-T T.81, Annex K.
+const Q_LUMA: [u8; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+    18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+]
+const Q_COLOR: [u8; 64] = [
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+]
+const DC_LUMA: [u8; 28] = [
+    0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+]
+const DC_COLOR: [u8; 28] = [
+    0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+]
+const AC_LUMA: [u8; 178] = [
+    0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125, 1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7,
+    34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21, 82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40,
+    41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105,
+    106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167,
+    168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226,
+    227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250,
+]
+const AC_COLOR: [u8; 178] = [
+    0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119, 0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113,
+    19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38,
+    39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104,
+    105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165,
+    166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218,
+    226, 227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250,
+]
+
+struct Codes {
+    code: [u32; 256]
+    len: [u32; 256]
+}
+
+priv fn codes(t: [u8]) -> Codes {
+    let c = Codes { code: [0u32; 256], len: [0u32; 256] }
+    let code: u32 = 0
+    let k: u64 = 16
+    for l in 1..17u64 {
+        for _ in 0..t[l - 1].to_u64() {
+            let s = t[k].to_u64()
+            c.code[s] = code
+            c.len[s] = l.to_u32()
+            code += 1
+            k += 1
+        }
+        code = code << 1
+    }
+    c
+}
+
+struct Out {
+    b: std.bytes.Bytes
+    acc: u64
+    n: u32
+}
+
+@inline(always)
+priv fn Out.bits(mut o: Out, v: u32, n: u32) {
+    o.acc = (o.acc << n) | v.to_u64()
+    o.n += n
+    while o.n >= 8 {
+        let byte = ((o.acc >> (o.n - 8)) & 255).to_u8()
+        o.b.push_byte(byte)
+        if byte == 255 { o.b.push_byte(0) }
+        o.n -= 8
+    }
+    o.acc &= 255
+}
+
+/// One pass of the Arai, Agui and Nakajima forward transform (scaled; the scale goes into the divisor).
+@inline(always)
+priv fn fdct1(mut t: [f32; 64], o: u64, s: u64) {
+    let a0 = t[o] + t[o + 7 * s]
+    let a7 = t[o] - t[o + 7 * s]
+    let a1 = t[o + s] + t[o + 6 * s]
+    let a6 = t[o + s] - t[o + 6 * s]
+    let a2 = t[o + 2 * s] + t[o + 5 * s]
+    let a5 = t[o + 2 * s] - t[o + 5 * s]
+    let a3 = t[o + 3 * s] + t[o + 4 * s]
+    let a4 = t[o + 3 * s] - t[o + 4 * s]
+    let b0 = a0 + a3
+    let b3 = a0 - a3
+    let b1 = a1 + a2
+    let b2 = a1 - a2
+    t[o] = b0 + b1
+    t[o + 4 * s] = b0 - b1
+    let z1 = (b2 + b3) * 0.70710677
+    t[o + 2 * s] = b3 + z1
+    t[o + 6 * s] = b3 - z1
+    let c0 = a4 + a5
+    let c1 = a5 + a6
+    let c2 = a6 + a7
+    let z5 = (c0 - c2) * 0.38268343
+    let z2 = 0.5411961 * c0 + z5
+    let z4 = 1.306563 * c2 + z5
+    let z3 = c1 * 0.70710677
+    let z11 = a7 + z3
+    let z13 = a7 - z3
+    t[o + 5 * s] = z13 + z2
+    t[o + 3 * s] = z13 - z2
+    t[o + s] = z11 + z4
+    t[o + 7 * s] = z11 - z4
+}
+
+priv fn block_out(mut t: [f32; 64], div: [f32; 64], dc: Codes, ac: Codes, prev: i32, mut o: Out) -> i32 {
+    for r in 0..8u64 { fdct1(mut t, 8 * r, 1) }
+    for c in 0..8u64 { fdct1(mut t, c, 8) }
+    let q = [0i32; 64]
+    for k in 0..64u64 {
+        let i = ZIGZAG[k].to_u64()
+        let v = t[i] * div[i]
+        q[k] = (if v < 0.0 { v - 0.5 } else { v + 0.5 }).to_i32()
+    }
+    let diff = q[0] - prev
+    let (m, s) = magnitude(diff)
+    o.bits(dc.code[s.to_u64()], dc.len[s.to_u64()])
+    if s > 0 { o.bits(m, s) }
+    let run: u32 = 0
+    for k in 1..64u64 {
+        if q[k] == 0 {
+            run += 1
+            continue
+        }
+        while run > 15 {
+            o.bits(ac.code[0xF0], ac.len[0xF0])
+            run -= 16
+        }
+        let (m2, s2) = magnitude(q[k])
+        let sym = ((run << 4) | s2).to_u64()
+        o.bits(ac.code[sym], ac.len[sym])
+        o.bits(m2, s2)
+        run = 0
+    }
+    if run > 0 { o.bits(ac.code[0], ac.len[0]) }
+    q[0]
+}
+
+/// The extra bits of a value and how many there are.
+@inline(always)
+priv fn magnitude(v: i32) -> (u32, u32) {
+    let a = (if v < 0 { 0 - v } else { v }).to_u32()
+    let s = 32 - std.u32.leading_zeros(a)
+    if v < 0 { (((1u32 << s) - 1) - a, s) } else { (a, s) }
+}
+
+priv fn huffman_out(mut b: std.bytes.Bytes, id: u8, t: [u8]) {
+    b.push_u16_be(0xFFC4)
+    b.push_u16_be((t.len() + 3).to_u16())
+    b.push_byte(id)
+    b.push_bytes(t)
+}
+
+/// Baseline JPEG, quality 1 to 100.
+pub fn jpeg_out(p: Picture, quality: u64, mm: (f64, f64)) -> Vec<u8> fails { Bad } {
+    if p.w == 0 || p.h == 0 || p.w > 65500 || p.h > 65500 { fail .BadSize }
+    if p.data.len() != p.w * p.h * p.nc || (p.nc != 1 && p.nc != 3) { fail .BufferTooSmall }
+    let q = std.num.clamp(quality, 1, 100)
+    let scale = if q < 50 { 5000 / q } else { 200 - 2 * q }
+    let b = std.bytes.Bytes.with_capacity(p.data.len() / 6 + 4096)
+    b.push_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01")
+    let dx = if mm.1 > 0.0 { std.num.min(10.0 / mm.1 + 0.5, 65535.0).to_u32() } else { 0 }
+    let dy = if mm.0 > 0.0 { std.num.min(10.0 / mm.0 + 0.5, 65535.0).to_u32() } else { 0 }
+    let known = dx > 0 && dy > 0
+    b.push_byte(if known { 2 } else { 0 })
+    b.push_u16_be((if known { dx } else { 1 }).to_u16())
+    b.push_u16_be((if known { dy } else { 1 }).to_u16())
+    b.push_u16_be(0)
+    let afs = [1.0f64, 1.387039845, 1.306562965, 1.175875602, 1.0, 0.785694958, 0.541196100, 0.275899379]
+    let divs = [[0.0f32; 64]; 2]
+    for t in 0..(if p.nc == 3 { 2u64 } else { 1u64 }) {
+        b.push_u16_be(0xFFDB)
+        b.push_u16_be(67)
+        b.push_byte(t.to_u8())
+        for k in 0..64u64 {
+            let i = ZIGZAG[k].to_u64()
+            let v = std.num.clamp(((if t == 0 { Q_LUMA[i] } else { Q_COLOR[i] }).to_u64() * scale + 50) / 100, 1, 255)
+            b.push_byte(v.to_u8())
+            divs[t][i] = (1.0 / (v.to_f64() * afs[i / 8] * afs[i & 7] * 8.0)).to_f32()
+        }
+    }
+    b.push_u16_be(0xFFC0)
+    b.push_u16_be((8 + 3 * p.nc).to_u16())
+    b.push_byte(8)
+    b.push_u16_be(p.h.to_u16())
+    b.push_u16_be(p.w.to_u16())
+    b.push_byte(p.nc.to_u8())
+    for c in 0..p.nc { b.push_bytes([c.to_u8() + 1, 0x11, if c == 0 { 0u8 } else { 1u8 }]) }
+    huffman_out(mut b, 0x00, DC_LUMA)
+    huffman_out(mut b, 0x10, AC_LUMA)
+    if p.nc == 3 {
+        huffman_out(mut b, 0x01, DC_COLOR)
+        huffman_out(mut b, 0x11, AC_COLOR)
+    }
+    b.push_u16_be(0xFFDA)
+    b.push_u16_be((6 + 2 * p.nc).to_u16())
+    b.push_byte(p.nc.to_u8())
+    for c in 0..p.nc { b.push_bytes([c.to_u8() + 1, if c == 0 { 0u8 } else { 0x11u8 }]) }
+    b.push_bytes([0u8, 63, 0])
+    let dc = [codes(DC_LUMA), codes(DC_COLOR)]
+    let ac = [codes(AC_LUMA), codes(AC_COLOR)]
+    let o = Out { b, acc: 0, n: 0 }
+    let prev = [0i32; 3]
+    let t = [0.0f32; 64]
+    for by in 0..(p.h + 7) / 8 {
+        for bx in 0..(p.w + 7) / 8 {
+            for c in 0..p.nc {
+                for y in 0..8u64 {
+                    let row = std.num.min(by * 8 + y, p.h - 1) * p.w
+                    for x in 0..8u64 {
+                        let i = (row + std.num.min(bx * 8 + x, p.w - 1)) * p.nc
+                        if p.nc == 1 {
+                            t[8 * y + x] = p.data[i].to_f32() - 128.0
+                        } else {
+                            let r = p.data[i].to_f32()
+                            let g = p.data[i + 1].to_f32()
+                            let l = p.data[i + 2].to_f32()
+                            t[8 * y + x] = match c {
+                                0 => 0.299 * r + 0.587 * g + 0.114 * l - 128.0,
+                                1 => 0.5 * l - 0.168736 * r - 0.331264 * g,
+                                _ => 0.5 * r - 0.418688 * g - 0.081312 * l,
+                            }
+                        }
+                    }
+                }
+                let k: u64 = if c == 0 { 0 } else { 1 }
+                prev[c] = block_out(mut t, divs[k], dc[k], ac[k], prev[c], mut o)
+            }
+        }
+    }
+    if o.n > 0 { o.bits((1u32 << (8 - o.n)) - 1, 8 - o.n) }
+    o.b.push_u16_be(0xFFD9)
+    let done = std.mem.take(mut o.b)
+    done.into_vec()
+}

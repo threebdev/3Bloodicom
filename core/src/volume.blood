@@ -1,0 +1,1041 @@
+namespace bloodicom
+
+// Slices to a volume, and any flat cut through it. Positions come from the header, so tilted CT gantries,
+// uneven spacing and missing slices are drawn where they belong.
+
+/// What sorting needs to know about one frame.
+@derive(Copy)
+pub struct Slice {
+    pub plane: Plane
+    /// False when the file gives no position; such frames are ordered by `number` alone.
+    pub placed: bool
+    pub w: u64
+    pub h: u64
+    pub row: f64
+    pub col: f64
+    pub number: f64
+    /// Whose body, and which study: slices from different ones never share a stack.
+    pub home: f64 = 0.0
+    /// What the positions count from. Slices with different ones share a stack only where nearly every slice has its own.
+    pub refer: f64 = 0.0
+    /// Its real values are Hounsfield units.
+    pub hu: bool = false
+    /// Stands for the picture's own identity, so that the same picture given twice is recognised.
+    pub uid: f64 = 0.0
+    /// Seconds of the day at which it was taken, -1 when not said.
+    pub time: f64 = -1.0
+    /// What can tell phases, echoes and the like apart, see `MARKS`.
+    pub marks: [f64; 13] = [NO_MARK; 13]
+}
+
+const NO_MARK: f64 = -1e300
+
+/// Attributes that tell apart pictures of one place, the most telling first: the sequence that holds each in files with many
+/// frames, then the tag.
+const MARKS: [(u32, u32); 13] = [
+    (0x0018_9117, 0x0018_9087), // b value
+    (0x0018_9114, 0x0018_9082), // echo time, new files
+    (0, 0x0018_0081), // echo time
+    (0x0018_9226, 0x0008_9007), // kind of picture, new files
+    (0, 0x0008_0008), // kind of picture: water, fat, phase, ...
+    (0x0020_9111, 0x0020_9128), // time point, new files
+    (0, 0x0020_0100), // time point
+    (0x0018_9118, 0x0020_9153), // delay after the heartbeat, new files
+    (0, 0x0018_1060), // delay after the heartbeat
+    (0, 0x0018_0082), // inversion time
+    (0x0020_9111, 0x0020_9156), // acquisition, new files
+    (0, 0x0020_0012), // acquisition
+    (0, 0x0018_0060), // tube voltage
+]
+
+/// A number that stands for some bytes.
+@overflow(wrap)
+fn hash(b: [u8], seed: f64) -> f64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325 ^ seed.to_bits()
+    for c in b { h = (h ^ c.to_u64()) * 0x100_0000_01B3 }
+    ((h ^ (h >> 52)) & 0xF_FFFF_FFFF_FFFF).to_f64()
+}
+
+/// Whose body it is: study, patient number, birth date and name together, because small places give many patients the number 1 and many
+/// newborns are called BABY. Files without any numbers of study and series go by date and time.
+fn Doc.home(doc: Doc, d: [u8]) -> f64 {
+    let h = 1.0f64
+    if !doc.says(d, 0x0020_000D) && !doc.says(d, 0x0020_000E) { for t in [0x0008_0020u32, 0x0008_0030] { if doc.find(t) is .Some(e) { h = hash(text_of(d, e), h) } } }
+    for t in [0x0020_000Du32, 0x0010_0020, 0x0010_0030] { if doc.find(t) is .Some(e) { h = hash(text_of(d, e), h) } else { h = hash([1u8], h) } }
+    let name = std.bytes.Bytes.new()
+    if doc.find(0x0010_0010) is .Some(e) {
+        // One name written as "Doe^Jane", "DOE JANE" or "Doe^Jane^^" is one name.
+        for c in text_of(d, e) { if c != '^' && c != ' ' && c != ',' { name.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) } }
+    }
+    hash(name.view_of(), h)
+}
+
+priv fn Doc.says(doc: Doc, d: [u8], tag: u32) -> bool { if doc.find(tag) is .Some(e) { text_of(d, e).len() > 0 } else { false } }
+
+/// What its positions count from, 0 when the file does not say.
+fn Doc.refer(doc: Doc, d: [u8]) -> f64 {
+    if doc.find(0x0020_0052) is .Some(e) {
+        let t = text_of(d, e)
+        if t.len() > 0 { return hash(t, 1.0) }
+    }
+    0.0
+}
+
+fn Doc.marks(doc: Doc, d: [u8], g: Groups, frame: u64) -> [f64; 13] {
+    let out = [NO_MARK; 13]
+    for k in 0..13u64 {
+        let (seq, tag) = MARKS[k]
+        let .Some(e) = doc.for_frame(g, frame, seq, tag) else { continue }
+        if e.len == 0 || e.at + e.len > d.len() { continue }
+        out[k] = if tag == 0x0008_0008 || tag == 0x0008_9007 { hash(text_of(d, e), 1.0) } else { doc.number(d, e, 0) ?? hash(text_of(d, e), 1.0) }
+    }
+    out
+}
+
+/// Digits only, or a point?
+priv fn digits(s: [u8]) -> bool {
+    for c in s { if !((c >= '0' && c <= '9') || c == '.') { return false } }
+    true
+}
+
+/// Day and time that belong together, of taking a film and of making its picture. One tag holds both.
+const MOMENTS: [(u32, u32, f64); 3] = [(0x0008_0022, 0x0008_0032, 1e14), (0x0008_002A, 0x0008_002A, 1e14), (0x0008_0023, 0x0008_0033, 2e14)]
+
+/// When a film was taken, as one number from year to second with a 1 before it: 1 20261202 002000. With a 2 before it, when the picture was
+/// made, where the file does not say when it was taken: a copy is made later. Day and time always come from the same pair of tags, since
+/// the study's day can be another one than the film's. 0 for other pictures, where no pair is whole,
+/// and for the first second of 2000, which `deidentify` writes in place of a day.
+pub fn Doc.moment(doc: Doc, d: [u8]) -> f64 {
+    let .Some(m) = doc.find(0x0008_0060) else { return 0.0 }
+    if !film(text_of(d, m)) { return 0.0 }
+    for t in MOMENTS {
+        let .Some(e) = doc.find(t.0) else { continue }
+        let .Some(f) = doc.find(t.1) else { continue }
+        let day = text_of(d, e)
+        let time = text_of(d, f)
+        if t.0 == t.1 {
+            if day.len() < 12 { continue }
+            time = day[8..]
+            day = day[0..8]
+        }
+        if time.len() < 4 || day.len() != 8 || !digits(time[0..4]) || day_number(std.text.from_utf8_slice(day) catch { _ => "" }).is_none() { continue }
+        let (a, b) = (parse_ds(day) ?? 0.0, parse_ds(time[0..4]) ?? 9999.0)
+        let c = if time.len() >= 6 && digits(time[4..6]) { parse_ds(time[4..6]) ?? 0.0 } else { 0.0 }
+        if a >= 1e7 && b < 2400.0 && b % 100.0 < 60.0 && !(a == 20000101.0 && b == 0.0 && c == 0.0) { return t.2 + a * 1e6 + b * 100.0 + c }
+    }
+    0.0
+}
+
+/// Seconds from a fixed day to the frame's or the file's acquisition time, else its content time; of the day alone where the file does
+/// not give the day that belongs to the time.
+fn Doc.taken_at(doc: Doc, d: [u8], g: Groups, frame: u64) -> f64 {
+    for t in [(0x0020_9111u32, 0x0018_9074u32), (0, 0x0008_0032), (0, 0x0008_002A), (0, 0x0008_0033)] {
+        let .Some(e) = doc.for_frame(g, frame, t.0, t.1) else { continue }
+        let s = text_of(d, e)
+        let on = s[0..0]
+        if t.1 == 0x0018_9074 || t.1 == 0x0008_002A {
+            on = if s.len() > 8 { s[0..8] } else { s[0..0] }
+            s = if s.len() > 8 { s[8..] } else { s[0..0] }
+        } else if doc.find(t.1 - 0x10) is .Some(x) { on = text_of(d, x) }
+        if s.len() < 6 { continue }
+        let good = true
+        for c in s[0..6] { if c < '0' || c > '9' { good = false } }
+        if !good { continue }
+        let n = [0.0f64; 3]
+        for k in 0..3u64 { n[k] = (s[2 * k] - '0').to_f64() * 10.0 + (s[2 * k + 1] - '0').to_f64() }
+        let end: u64 = 6
+        while end < s.len() && (s[end] == '.' || (s[end] >= '0' && s[end] <= '9')) { end += 1 }
+        let days = (day_number(std.text.from_utf8_slice(on) catch { _ => "" }) ?? 0).to_f64()
+        return std.num.max(days, 0.0) * 86400.0 + n[0] * 3600.0 + n[1] * 60.0 + n[2] + (if end > 7 { parse_ds(s[6..end]) ?? 0.0 } else { 0.0 })
+    }
+    -1.0
+}
+
+/// How many numbers describe one frame in the rows that `dcm_frames` hands out.
+pub const ROW: u64 = 42
+
+/// Slices from rows of `ROW` numbers: slope, intercept, row mm, column mm, scale source, placed, position 3, right 3, down 3,
+/// thickness, four of the window, instance number, width, height, dark up or not, home, identity, time, the 13 marks, position reference, Hounsfield units.
+pub fn slices_of(rows: [f64]) -> Vec<Slice> {
+    let out: Vec<Slice> = []
+    for i in 0..rows.len() / ROW {
+        let r = rows[ROW * i..ROW * i + ROW]
+        let marks = [NO_MARK; 13]
+        for k in 0..13u64 { marks[k] = r[27 + k] }
+        out.push(Slice {
+            plane: Plane { at: [r[6], r[7], r[8]], right: [r[9], r[10], r[11]], down: [r[12], r[13], r[14]], thick: r[15] }
+            placed: r[5] != 0.0
+            w: r[21].to_u64()
+            h: r[22].to_u64()
+            row: r[2]
+            col: r[3]
+            number: r[20]
+            home: r[24]
+            uid: r[25]
+            time: r[26]
+            marks
+            refer: r[40]
+            hu: r[41] != 0.0
+        })
+    }
+    out
+}
+
+/// Where a frame belongs: which stack, and its place in it.
+@derive(Copy)
+pub struct Seat {
+    pub stack: u64
+    pub place: u64
+    /// Several pictures share each position and nothing in the files tells which belong together: the stack may mix them.
+    pub unsure: bool = false
+    /// Pictures of one place, one after the other in time, or each with a direction of its own: a loop to play, not a pile.
+    pub cine: bool = false
+}
+
+priv fn close(a: [f64; 3], b: [f64; 3], by: f64) -> bool {
+    std.f64.abs(a[0] - b[0]) < by && std.f64.abs(a[1] - b[1]) < by && std.f64.abs(a[2] - b[2]) < by
+}
+
+priv fn alike(a: Slice, b: Slice) -> bool {
+    if a.placed != b.placed || a.w != b.w || a.h != b.h || a.home != b.home { return false }
+    if !a.placed { return true }
+    std.f64.abs(a.row - b.row) < 0.01 * a.row && std.f64.abs(a.col - b.col) < 0.01 * a.col
+        && close(a.plane.right, b.plane.right, 0.002) && close(a.plane.down, b.plane.down, 0.002)
+}
+
+@derive(Copy)
+struct Rank {
+    group: u64
+    /// Distance along the normal, or the instance number.
+    t: f64
+    number: f64
+    time: f64
+    i: u64
+    /// Which position in its group, counted from one end.
+    spot: u64 = 0
+}
+
+priv fn by(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+priv fn first_of(a: Ordering, b: Ordering) -> Ordering { if a is .Equal { b } else { a } }
+
+/// Which pictures have a position reference that means nothing? Some programs that remove names give every file a new one, so
+/// nearly every slice stands alone in its own. Within one patient and study that counts as not said.
+priv fn scattered(s: [Slice]) -> Vec<bool> {
+    let v: Vec<(f64, f64, u64)> = []
+    for i in 0..s.len() { if s[i].placed { v.push((s[i].home, s[i].refer, i)) } }
+    v.sort_by { a, b => first_of(by(a.0, b.0), by(a.1, b.1)) }
+    let out = Vec.filled<bool>(s.len(), false)
+    let from: u64 = 0
+    while from < v.len() {
+        let to = from
+        let alone: u64 = 0
+        while to < v.len() && v[to].0 == v[from].0 {
+            let end = to
+            while end < v.len() && v[end].0 == v[from].0 && v[end].1 == v[to].1 { end += 1 }
+            if end - to == 1 { alone += 1 }
+            to = end
+        }
+        if to - from >= 4 && alone * 2 > to - from { for k in from..to { out[v[k].2] = true } }
+        from = to
+    }
+    out
+}
+
+/// Sort frames into stacks of parallel slices. Pictures that lie among each other (phases, echoes, b values, repeated scans),
+/// at the same places or between them, are told apart by what the files say about them, and go to separate stacks. Where the
+/// files do not say, the stacks are marked `unsure`.
+pub fn arrange(s: [Slice]) -> Vec<Seat> {
+    let first: Vec<u64> = []
+    let groups: Vec<Vec<Rank>> = []
+    let free = scattered(s)
+    for i in 0..s.len() {
+        let g: u64 = std.u64.MAX
+        for k in 0..first.len() {
+            let f = first[k]
+            if alike(s[f], s[i]) && (!s[i].placed || s[f].refer == s[i].refer || (free[i] && free[f])) {
+                g = k
+                break
+            }
+        }
+        if g == std.u64.MAX {
+            g = first.len()
+            first.push(i)
+            groups.push([])
+        }
+        let base = s[first[g]].plane
+        let t = if s[i].placed { dot(s[i].plane.at, cross(base.right, base.down)) } else { s[i].number }
+        groups[g].push(Rank { group: g, t, number: s[i].number, time: s[i].time, i })
+    }
+    let out = Vec.filled<Seat>(s.len(), Seat { stack: 0, place: 0 })
+    let taken: u64 = 0
+    // Pictures that turn around the body, each with its own direction.
+    let single: Vec<Rank> = []
+    for g in groups { if g.len() == 1 && s[g[0].i].placed { single.push(g[0]) } }
+    let turning: Vec<u64> = []
+    if single.len() >= 6 && single.len() * 10 >= s.len() * 9 {
+        let a = s[single[0].i]
+        for x in single { if s[x.i].home == a.home && s[x.i].w == a.w && s[x.i].h == a.h { turning.push(x.i) } }
+        if turning.len() == single.len() {
+            as_loop(mut single, 0, mut out)
+            taken = 1
+        } else { turning = [] }
+    }
+    for g in groups {
+        let ranks = g.clone()
+        ranks.sort_by { a, b => first_of(by(a.t, b.t), first_of(by(a.number, b.number), a.i.cmp(b.i))) }
+        if !s[ranks[0].i].placed {
+            for k in 0..ranks.len() { out[ranks[k].i] = Seat { stack: taken, place: k } }
+            taken += 1
+            continue
+        }
+        if g.len() == 1 && turning.contains(g[0].i) { continue }
+        // A bolus test or a beating heart: many pictures of one place, in the order in which they were numbered.
+        if g.len() >= 3 && ranks[g.len() - 1].t - ranks[0].t <= 0.01 {
+            for one in loops(s, ranks) {
+                let part = one.clone()
+                as_loop(mut part, taken, mut out)
+                taken += 1
+            }
+            continue
+        }
+        taken += share_out(s, mut ranks, taken, mut out)
+    }
+    out
+}
+
+/// Two bolus tests at one place, or the size and the phase of a flow, are a loop each. A mark that changes with every picture or two is the
+/// loop's own pace.
+priv fn loops(s: [Slice], p: Vec<Rank>) -> Vec<Vec<Rank>> {
+    let out: Vec<Vec<Rank>> = [p.clone()]
+    for m in [0u64, 1, 2, 3, 4, 9, 12, 10, 11] {
+        let next: Vec<Vec<Rank>> = []
+        for one in out {
+            let parts = marked(s, one, m, one.len() / 3)
+            let whole = parts.len() > 1
+            for x in parts { if x.len() < 3 { whole = false } }
+            if whole { for x in parts { next.push(x.clone()) } } else { next.push(one.clone()) }
+        }
+        out = next
+    }
+    out
+}
+
+priv fn as_loop(mut r: Vec<Rank>, stack: u64, mut out: Vec<Seat>) {
+    r.sort_by { a, b => first_of(by(a.number, b.number), first_of(by(a.time, b.time), a.i.cmp(b.i))) }
+    let twice = false
+    let timed = true
+    for k in 0..r.len() {
+        if k > 0 && r[k].number == r[k - 1].number { twice = true }
+        if r[k].time < 0.0 { timed = false }
+    }
+    // Numbers that begin again are of another run: then the clock says what came first, and without a clock nothing does.
+    if twice && timed { r.sort_by { a, b => first_of(by(a.time, b.time), first_of(by(a.number, b.number), a.i.cmp(b.i))) } }
+    for k in 0..r.len() { out[r[k].i] = Seat { stack, place: k, cine: true, unsure: twice && !timed } }
+}
+
+/// Distances below this are rounding, not another position.
+priv fn grain(r: [Rank]) -> f64 {
+    let widest = 0.0f64
+    for k in 1..r.len() { widest = std.num.max(widest, r[k].t - r[k - 1].t) }
+    let gaps: Vec<f64> = []
+    for k in 1..r.len() { if r[k].t - r[k - 1].t > 0.1 * widest { gaps.push(r[k].t - r[k - 1].t) } }
+    if gaps.len() == 0 { return 0.001 }
+    gaps.sort_by { a, b => by(a, b) }
+    std.num.clamp(0.05 * gaps[gaps.len() / 2], 0.001, 0.05)
+}
+
+/// How many pictures stand where another one already does, and how many the fullest and the emptiest place hold.
+priv fn crowd(p: Vec<Rank>) -> (u64, u64, u64) {
+    let v: Vec<u64> = []
+    for x in p { v.push(x.spot) }
+    v.sort()
+    let twice: u64 = 0
+    let most: u64 = 0
+    let least: u64 = std.u64.MAX
+    let a: u64 = 0
+    while a < v.len() {
+        let b = a
+        while b < v.len() && v[b] == v[a] { b += 1 }
+        twice += b - a - 1
+        most = std.num.max(most, b - a)
+        least = std.num.min(least, b - a)
+        a = b
+    }
+    (twice, most, least)
+}
+
+/// Mark number `m` of a slice; the last one is its thickness.
+const THICK: u64 = 13
+priv fn Slice.mark(s: Slice, m: u64) -> f64 { if m < 13 { s.marks[m] } else { s.plane.thick } }
+
+/// Marks that differ only between different pictures. The others, heartbeat, acquisition and clock, also change within one scan.
+const STRONG: [u64; 10] = [0, 1, 2, 3, 4, 5, 6, 9, 12, 13]
+
+/// Sets of pictures with the same value, each in the order of `p`; empty when there are more than `limit`.
+priv fn sets(p: Vec<Rank>, value: [f64], limit: u64) -> Vec<Vec<Rank>> {
+    let v: Vec<(f64, u64)> = []
+    for k in 0..p.len() { v.push((value[k], k)) }
+    v.sort_by { a, b => first_of(by(a.0, b.0), a.1.cmp(b.1)) }
+    let out: Vec<Vec<Rank>> = []
+    for k in 0..v.len() {
+        if k == 0 || v[k].0 != v[k - 1].0 {
+            if out.len() >= limit { return [] }
+            out.push([])
+        }
+        let last = out.len() - 1
+        out[last].push(p[v[k].1])
+    }
+    out
+}
+
+priv fn marked(s: [Slice], p: Vec<Rank>, m: u64, limit: u64) -> Vec<Vec<Rank>> {
+    let v: Vec<f64> = []
+    for x in p { v.push(s[x.i].mark(m)) }
+    sets(p, v, limit)
+}
+
+/// Do two of these sets lie among each other, slice by slice, and not only one after the other?
+priv fn among(all: Vec<Vec<Rank>>) -> bool {
+    let v: Vec<Vec<f64>> = []
+    for one in all {
+        if one.len() < 3 { continue }
+        let t: Vec<f64> = []
+        for x in one { t.push(x.t) }
+        t.sort_by { a, b => by(a, b) }
+        v.push(t)
+    }
+    if v.len() < 2 || v.len() > 200 { return false }
+    for i in 0..v.len() {
+        for j in 0..i {
+            let n = v[i].len()
+            let m = v[j].len()
+            let lo = std.num.max(v[i][0], v[j][0])
+            let hi = std.num.min(v[i][n - 1], v[j][m - 1])
+            if lo > hi { continue }
+            let few = [0u64, 0]
+            for t in v[i] { if t >= lo && t <= hi { few[0] += 1 } }
+            for t in v[j] { if t >= lo && t <= hi { few[1] += 1 } }
+            let a: u64 = 0
+            let b: u64 = 0
+            let turns: u64 = 0
+            let last: u64 = 2
+            while a < n || b < m {
+                let now: u64 = if b == m || (a < n && v[i][a] <= v[j][b]) { 0 } else { 1 }
+                if now == 0 { a += 1 } else { b += 1 }
+                if last < 2 && now != last { turns += 1 }
+                last = now
+            }
+            // Blocks of slices that take turns, such as the seconds of a long scan, are no other scan.
+            let less = std.num.min(few[0], few[1])
+            if turns >= 4 && less >= 3 && 2 * turns >= 3 * less { return true }
+        }
+    }
+    false
+}
+
+/// Do two of these sets reach into each other at their ends, with slices closer together there than anywhere else? One scan that
+/// goes on after a pause does not.
+priv fn reach(p: Vec<Rank>, all: Vec<Vec<Rank>>, near: f64) -> bool {
+    if all.len() < 2 || all.len() > 60 { return false }
+    let t: Vec<f64> = []
+    for x in p { t.push(x.t) }
+    t.sort_by { a, b => by(a, b) }
+    let usual = pace(p).0
+    let span: Vec<(f64, f64)> = []
+    for one in all {
+        if one.len() < 3 { continue }
+        let lo = one[0].t
+        let hi = lo
+        for x in one {
+            lo = std.num.min(lo, x.t)
+            hi = std.num.max(hi, x.t)
+        }
+        span.push((lo, hi))
+    }
+    for i in 0..span.len() {
+        for j in 0..i {
+            let lo = std.num.max(span[i].0, span[j].0)
+            let hi = std.num.min(span[i].1, span[j].1)
+            if hi - lo <= near { continue }
+            for k in 1..t.len() { if t[k] > lo - 0.5 * usual && t[k - 1] < hi + 0.5 * usual && t[k] - t[k - 1] < 0.8 * usual { return true } }
+        }
+    }
+    false
+}
+
+/// The usual distance between neighbours, and how many distances are unlike it.
+priv fn pace(p: Vec<Rank>) -> (f64, u64) {
+    let t: Vec<f64> = []
+    for x in p { t.push(x.t) }
+    t.sort_by { a, b => by(a, b) }
+    let gaps: Vec<f64> = []
+    for k in 1..t.len() { gaps.push(t[k] - t[k - 1]) }
+    if gaps.len() == 0 { return (0.0, 0) }
+    gaps.sort_by { a, b => by(a, b) }
+    let usual = gaps[gaps.len() / 2]
+    let off: u64 = 0
+    for g in gaps { if std.f64.abs(g - usual) > 0.1 * usual { off += 1 } }
+    (usual, off)
+}
+
+/// One scan taken in turns, every second slice first? Then its slices lie evenly, but for missing ones, and do not cover each other. It is
+/// done so because they lie close together; where they lie far apart, there is no reason for it, and these are several scans. A pause
+/// between the turns says nothing: real MRI scans wait minutes there.
+priv fn in_turns(s: [Slice], p: Vec<Rank>) -> bool {
+    let (step, _) = pace(p)
+    let thick = s[p[0].i].plane.thick
+    if step < 0.9 * thick || (thick > 0.0 && step > 1.8 * thick) { return false }
+    let t: Vec<f64> = []
+    for x in p { t.push(x.t) }
+    t.sort_by { a, b => by(a, b) }
+    let off: u64 = 0
+    for k in 1..t.len() {
+        let n = (t[k] - t[k - 1]) / step
+        if std.f64.abs(n - std.num.max(1.0, std.f64.floor(n + 0.5))) > 0.1 { off += 1 }
+    }
+    off <= std.num.max(2, p.len() / 20)
+}
+
+/// The first picture of each number from one end, the second of each number, and so on.
+priv fn renumbered(p: Vec<Rank>) -> Vec<Vec<Rank>> {
+    let q = p.clone()
+    q.sort_by { a, b => first_of(by(a.number, b.number), by(a.t, b.t)) }
+    let out: Vec<Vec<Rank>> = []
+    let nth: u64 = 0
+    for k in 0..q.len() {
+        nth = if k > 0 && q[k].number == q[k - 1].number { nth + 1 } else { 0 }
+        if nth > 60 { return [] }
+        while out.len() <= nth { out.push([]) }
+        out[nth].push(q[k])
+    }
+    out
+}
+
+/// Does this set hold several scans that lie among each other?
+priv fn crossed(s: [Slice], p: Vec<Rank>, near: f64) -> bool {
+    let n = p.len()
+    if n < 6 { return false }
+    for m in STRONG { if among(marked(s, p, m, n / 3)) { return true } }
+    // One scan is numbered from one end to the other. Where the numbers start again among slices that have theirs, it is another one.
+    let walk = paths(p, false, near).runs
+    if walk.len() <= std.num.max(2, std.num.min(6, n / 8)) && (among(walk) || reach(p, walk, near)) { return true }
+    if among(renumbered(p)) { return true }
+    let timed = paths(p, true, near).runs
+    if timed.len() <= std.num.min(6, n / 8) && reach(p, timed, near) { return true }
+    for m in [10u64, 11] { if reach(p, marked(s, p, m, n / 3), near) { return true } }
+    let time: Vec<f64> = []
+    for x in p { time.push(x.time) }
+    for all in [marked(s, p, 10, n / 3), marked(s, p, 11, n / 3), sets(p, time, n / 3), walk, timed] {
+        if all.len() <= n / 3 && among(all) && !in_turns(s, p) { return true }
+    }
+    false
+}
+
+/// How much is wrong with a set as one stack; 0 when nothing is.
+priv fn wrong(s: [Slice], p: Vec<Rank>, near: f64) -> u64 { 2 * crowd(p).0 + (if crossed(s, p, near) { 1 } else { 0 }) }
+
+/// Passes over the body, and pictures given twice under one number.
+struct Walk { runs: Vec<Vec<Rank>>, twins: Vec<Rank> = [] }
+
+/// Go through a set as numbered, or as taken, and cut where the direction turns or the distance breaks off. No runs when numbers or
+/// times are missing or repeat.
+priv fn paths(p: Vec<Rank>, timed: bool, near: f64) -> Walk {
+    let q = p.clone()
+    if timed { q.sort_by { a, b => first_of(by(a.time, b.time), by(a.number, b.number)) } } else { q.sort_by { a, b => first_of(by(a.number, b.number), by(a.t, b.t)) } }
+    let raw: Vec<Vec<Rank>> = [[q[0]]]
+    let twins: Vec<Rank> = []
+    let up = true
+    for k in 1..q.len() {
+        let x = q[k]
+        let y = q[k - 1]
+        if timed {
+            if y.time < 0.0 || x.time == y.time { return Walk { runs: [] } }
+        } else if x.number == y.number {
+            if x.spot != y.spot { return Walk { runs: [] } }
+            twins.push(x)
+            continue
+        }
+        let last = raw.len() - 1
+        let n = raw[last].len()
+        let end = raw[last][n - 1]
+        if x.spot == end.spot {
+            raw.push([x])
+            continue
+        }
+        let rise = x.t > end.t
+        if n == 1 {
+            raw[last].push(x)
+            up = rise
+        } else if rise == up {
+            raw[last].push(x)
+        } else {
+            // A step unlike the ones before it was already the way to the next pass, if that goes on from there.
+            let next: Vec<Rank> = [x]
+            if n >= 4 {
+                let step = std.f64.abs(end.t - raw[last][n - 2].t)
+                let usual = std.f64.abs(raw[last][n - 2].t - raw[last][n - 3].t)
+                if std.f64.abs(step - usual) > 0.1 * usual && std.f64.abs(std.f64.abs(x.t - end.t) - usual) < 0.1 * usual {
+                    let _ = raw[last].pop() ?? x
+                    next = [end, x]
+                }
+            }
+            raw.push(next)
+            up = rise
+        }
+    }
+    let runs: Vec<Vec<Rank>> = []
+    for one in raw {
+        let from: u64 = 0
+        for k in 3..one.len() {
+            if k + 3 > one.len() || k < from + 3 { continue }
+            let step = [0.0f64; 5]
+            for j in 0..5u64 { step[j] = std.f64.abs(one[k - 2 + j].t - one[k - 3 + j].t) }
+            // 7, 7, 0.8, 7, 7: the second half starts anew. After a slice given in between the old distances come back.
+            if step[2] < 0.6 * std.num.min(step[1], step[3]) && std.f64.abs(step[0] - step[1]) < 0.05 * step[1] && std.f64.abs(step[4] - step[3]) < 0.05 * step[3] {
+                runs.push(std.slice.to_vec(one.view_of()[from..k]))
+                from = k
+            }
+        }
+        runs.push(std.slice.to_vec(one.view_of()[from..one.len()]))
+    }
+    Walk { runs, twins }
+}
+
+/// Is this a set that changes its marks on the way? A new acquisition or a new time may begin once, but not come back (`loose`).
+priv fn patchy(s: [Slice], run: Vec<Rank>, loose: bool) -> bool {
+    let q = run.clone()
+    q.sort_by { a, b => by(a.t, b.t) }
+    for m in 0..14u64 {
+        let turns: u64 = 0
+        for k in 1..q.len() { if s[q[k].i].mark(m) != s[q[k - 1].i].mark(m) { turns += 1 } }
+        // A value of its own for nearly every slice says nothing.
+        if turns == 0 || turns * 2 > q.len() && marked(s, q, m, q.len() / 2).len() == 0 { continue }
+        if loose && (m == 7 || m == 8 || m == 10 || m == 11) { if turns < marked(s, q, m, q.len()).len() { continue } }
+        return true
+    }
+    false
+}
+
+/// Stacks for some left-over pictures: no two of one place together.
+priv fn spread(p: Vec<Rank>) -> Vec<Vec<Rank>> {
+    let q = p.clone()
+    q.sort_by { a, b => first_of(a.spot.cmp(b.spot), first_of(by(a.number, b.number), first_of(by(a.time, b.time), a.i.cmp(b.i)))) }
+    let out: Vec<Vec<Rank>> = []
+    let nth: u64 = 0
+    for k in 0..q.len() {
+        nth = if k > 0 && q[k].spot == q[k - 1].spot { nth + 1 } else { 0 }
+        while out.len() <= nth { out.push([]) }
+        out[nth].push(q[k])
+    }
+    out
+}
+
+/// The passes of `paths` as stacks. A pass that goes on where the last one ended, with a slice or two twice, belongs to it. A few
+/// pictures left over get stacks of their own. Empty when the order settles nothing.
+priv fn passes(s: [Slice], p: Vec<Rank>, timed: bool, join: bool, near: f64) -> Vec<Vec<Rank>> {
+    let w = paths(p, timed, near)
+    let out: Vec<Vec<Rank>> = []
+    let rest: Vec<Vec<Rank>> = []
+    let few: u64 = w.twins.len()
+    if few > 0 { rest.push(w.twins.clone()) }
+    for run in w.runs {
+        let n = run.len()
+        if n < 3 {
+            rest.push(run.clone())
+            few += n
+            continue
+        }
+        let joined = false
+        if join && out.len() > 0 {
+            let last = out.len() - 1
+            let m = out[last].len()
+            let end = out[last][m - 1]
+            let step = end.t - out[last][m - 2].t
+            let again: u64 = 0
+            while again < 3 && again < n && (run[again].t - end.t) * step < near * std.f64.abs(step) { again += 1 }
+            if again > 0 && again <= 2 && n >= 4 * again && m >= 4 * again && std.f64.abs(run[again].t - end.t - step) < 0.1 * std.f64.abs(step) && std.f64.abs(run[again].t - run[again - 1].t - step) < 0.1 * std.f64.abs(step) {
+                rest.push(std.slice.to_vec(run.view_of()[0..again]))
+                few += again
+                for k in again..n { out[last].push(run[k]) }
+                joined = true
+            }
+        }
+        if !joined { out.push(run.clone()) }
+    }
+    if out.len() == 0 || out.len() + rest.len() < 2 || few > std.num.max(2, p.len() * 3 / 100) { return [] }
+    for one in out { if patchy(s, one, true) || wrong(s, one, near) > 0 { return [] } }
+    for part in rest { for one in spread(part.clone()) { out.push(one.clone()) } }
+    out
+}
+
+/// Are the pictures of each later stack the same pictures as in the one before?
+priv fn given_twice(s: [Slice], all: Vec<Vec<Rank>>) -> bool {
+    for k in 1..all.len() {
+        let j: u64 = 0
+        for x in all[k] {
+            while j < all[k - 1].len() && all[k - 1][j].spot != x.spot { j += 1 }
+            if j == all[k - 1].len() { return false }
+            let y = all[k - 1][j]
+            if s[x.i].uid != s[y.i].uid || s[x.i].uid == 0.0 { return false }
+        }
+    }
+    true
+}
+
+/// Full sets, numbered place by place: the first picture of each place belongs to one stack, the second to the next. Or the same
+/// pictures given more than once.
+priv fn by_place(s: [Slice], p: Vec<Rank>, near: f64) -> Vec<Vec<Rank>> {
+    let (twice, most, least) = crowd(p)
+    if twice == 0 { return [] }
+    let out = spread(p)
+    if given_twice(s, out) { return out }
+    let ties = false
+    for k in 1..out.len() { for j in 0..std.num.min(out[k].len(), out[k - 1].len()) { if out[k][j].spot == out[k - 1][j].spot && out[k][j].number == out[k - 1][j].number { ties = true } } }
+    if most != least || ties { return [] }
+    for one in out { if patchy(s, one, false) || wrong(s, one, near) > 0 { return [] } }
+    out
+}
+
+/// Sets that were each taken at one moment.
+priv fn by_time(s: [Slice], p: Vec<Rank>, near: f64) -> Vec<Vec<Rank>> {
+    let time: Vec<f64> = []
+    for x in p {
+        if x.time < 0.0 { return [] }
+        time.push(x.time)
+    }
+    let out = sets(p, time, std.num.max(crowd(p).1, p.len() / 3))
+    if out.len() < 2 { return [] }
+    // As many sets as the fullest place has pictures, or the clock tells something else, such as the time of each block.
+    if out.len() > crowd(p).1 { for one in out { if one.len() < 3 { return [] } } }
+    for one in out { if wrong(s, one, near) > 0 { return [] } }
+    out
+}
+
+/// Do two ways of sorting put the same pictures together?
+priv fn agree(a: Vec<Vec<Rank>>, b: Vec<Vec<Rank>>) -> bool {
+    if a.len() != b.len() { return false }
+    let v: Vec<(u64, u64, u64)> = []
+    for k in 0..a.len() { for x in a[k] { v.push((x.i, k, 0)) } }
+    v.sort_by { x, y => x.0.cmp(y.0) }
+    let w: Vec<(u64, u64)> = []
+    for k in 0..b.len() { for x in b[k] { w.push((x.i, k)) } }
+    w.sort_by { x, y => x.0.cmp(y.0) }
+    if v.len() != w.len() { return false }
+    let to = Vec.filled<u64>(a.len(), std.u64.MAX)
+    for k in 0..v.len() {
+        if to[v[k].1] == std.u64.MAX { to[v[k].1] = w[k].1 }
+        if v[k].0 != w[k].0 || to[v[k].1] != w[k].1 { return false }
+    }
+    true
+}
+
+/// Split a set by a mark, if that makes it better without breaking it to pieces.
+priv fn by_mark(s: [Slice], p: Vec<Rank>, m: u64, near: f64) -> Vec<Vec<Rank>> {
+    let most = crowd(p).1
+    let out = marked(s, p, m, std.num.max(most, p.len() / 3))
+    if out.len() < 2 { return [] }
+    if out.len() > most { for one in out { if one.len() < 3 { return [] } } }
+    let left: u64 = 0
+    for one in out { left += wrong(s, one, near) }
+    if left < wrong(s, p, near) { out } else { [] }
+}
+
+/// Take a set apart into stacks; true with those that may still be mixed.
+priv fn settle_set(s: [Slice], p: Vec<Rank>, near: f64, deep: u64, mut out: Vec<(Vec<Rank>, bool)>) {
+    if wrong(s, p, near) == 0 {
+        out.push((p.clone(), in_pairs(p) || ragged(p, near)))
+        return
+    }
+    for m in 0..14u64 {
+        if m == 10 || m == 11 { continue }
+        let parts = by_mark(s, p, m, near)
+        if parts.len() > 0 && deep < 14 {
+            for one in parts { settle_set(s, one, near, deep + 1, mut out) }
+            return
+        }
+    }
+    let clock = by_time(s, p, near)
+    let found = passes(s, p, false, false, near)
+    // Several blocks of one scan, each with a slice of the last one: one stack, unless the clock knows them as separate scans.
+    if clock.len() == 0 || !agree(found, clock) { found = passes(s, p, false, true, near) }
+    if found.len() > 0 {
+        // Numbers and clock contradict each other: go by the clock, and say so.
+        let odd = clock.len() > 0 && clock.len() <= found.len() && !agree(found, clock)
+        if odd { found = clock.clone() }
+        for one in found { out.push((one.clone(), odd)) }
+        return
+    }
+    if clock.len() == 0 { clock = passes(s, p, true, true, near) }
+    found = by_place(s, p, near)
+    // Numbers that go from place to place only suggest an order; the clock knows it.
+    if found.len() > 0 && clock.len() > 0 && !agree(found, clock) { found = [] }
+    if found.len() == 0 {
+        for m in [10u64, 11] {
+            let parts = by_mark(s, p, m, near)
+            if parts.len() > 0 && deep < 14 {
+                for one in parts { settle_set(s, one, near, deep + 1, mut out) }
+                return
+            }
+        }
+        found = clock.clone()
+    }
+    if found.len() > 0 {
+        // Only the numbers speak, and they go from place to place: first and second may have changed turns on the way.
+        let guess = clock.len() == 0 && !given_twice(s, found)
+        for one in found { out.push((one.clone(), guess)) }
+        return
+    }
+    // Nothing tells them apart: the first of each place, then the second, and a warning.
+    for one in spread(p) { out.push((one.clone(), true)) }
+}
+
+/// Slices two by two, close together and far apart in turn: two scans, although the files say nothing of it.
+priv fn in_pairs(p: Vec<Rank>) -> bool {
+    if p.len() < 8 { return false }
+    let t: Vec<f64> = []
+    for x in p { t.push(x.t) }
+    t.sort_by { a, b => by(a, b) }
+    let n: u64 = 0
+    for k in 2..t.len() {
+        let a = t[k] - t[k - 1]
+        let b = t[k - 1] - t[k - 2]
+        if 3.0 * std.num.min(a, b) < std.num.max(a, b) { n += 1 }
+    }
+    n * 5 >= (t.len() - 2) * 4
+}
+
+/// Slices at uneven distances that are not even numbered from one end to the other: perhaps several scans in one.
+priv fn ragged(p: Vec<Rank>, near: f64) -> bool { p.len() >= 8 && pace(p).1 * 5 > p.len() - 1 && paths(p, false, near).runs.len() != 1 }
+
+/// Hand out stacks for one group of parallel slices, sorted by position. Returns how many.
+priv fn share_out(s: [Slice], mut r: Vec<Rank>, taken: u64, mut out: Vec<Seat>) -> u64 {
+    let near = grain(r)
+    let from = r[0].t
+    let spot: u64 = 0
+    for k in 0..r.len() {
+        if r[k].t - from > near {
+            from = r[k].t
+            spot += 1
+        }
+        r[k].spot = spot
+    }
+    let found: Vec<(Vec<Rank>, bool)> = []
+    settle_set(s, r, near, 0, mut found)
+    // Stacks in the order in which their first pictures are numbered, then taken.
+    let order: Vec<(f64, f64, u64, u64)> = []
+    for k in 0..found.len() {
+        let one = found[k].0.clone()
+        one.sort_by { a, b => first_of(by(a.number, b.number), first_of(by(a.time, b.time), a.i.cmp(b.i))) }
+        order.push((one[0].number, one[0].time, one[0].i, k))
+    }
+    order.sort_by { a, b => first_of(by(a.0, b.0), first_of(by(a.1, b.1), a.2.cmp(b.2))) }
+    for n in 0..order.len() {
+        let (one, unsure) = found[order[n].3]
+        let q = one.clone()
+        q.sort_by { a, b => a.spot.cmp(b.spot) }
+        for k in 0..q.len() { out[q[k].i] = Seat { stack: taken + n, place: k, unsure: unsure && q.len() > 1 } }
+    }
+    order.len()
+}
+
+/// Geometry of one sorted stack.
+pub struct Grid {
+    pub w: u64
+    pub h: u64
+    pub n: u64
+    pub row: f64
+    pub col: f64
+    /// First pixel of slice 0, and the axes.
+    pub at: [f64; 3]
+    pub right: [f64; 3]
+    pub down: [f64; 3]
+    pub normal: [f64; 3]
+    /// Distance of each slice from slice 0 along the normal, then its sideways offset in pixels.
+    pub t: Vec<f64>
+    pub ox: Vec<f64>
+    pub oy: Vec<f64>
+    /// Usual distance between slices, and the largest.
+    pub step: f64
+    pub widest: f64
+}
+
+/// `s` must be one stack from `arrange`, in order.
+pub fn grid(s: [Slice]) -> Grid fails { Bad } {
+    if s.len() < 2 || !s[0].placed { fail .NoSeries }
+    let p = s[0].plane
+    let normal = cross(p.right, p.down)
+    let g = Grid { w: s[0].w, h: s[0].h, n: s.len(), row: s[0].row, col: s[0].col, at: p.at, right: p.right, down: p.down, normal, t: [], ox: [], oy: [], step: 0.0, widest: 0.0 }
+    let gaps: Vec<f64> = []
+    for i in 0..s.len() {
+        if !alike(s[0], s[i]) { fail .NoSeries }
+        let a = s[i].plane.at
+        let r = [a[0] - p.at[0], a[1] - p.at[1], a[2] - p.at[2]]
+        let t = dot(r, normal)
+        if i > 0 {
+            let gap = t - g.t[i - 1]
+            if gap < 0.001 { fail .NoSeries }
+            gaps.push(gap)
+            g.widest = std.num.max(g.widest, gap)
+        }
+        g.t.push(t)
+        g.ox.push(dot(r, p.right) / g.col)
+        g.oy.push(dot(r, p.down) / g.row)
+    }
+    gaps.sort_by { a, b => by(a, b) }
+    // The usual distance is the middle one, unless every distance is a whole number of the smallest: then slices are missing.
+    g.step = gaps[(gaps.len() - 1) / 2]
+    let whole = gaps[0] >= 0.2 * g.step
+    for x in gaps {
+        let n = x / gaps[0]
+        if std.f64.abs(n - std.f64.floor(n + 0.5)) > 0.1 { whole = false }
+    }
+    if whole { g.step = gaps[0] }
+    g
+}
+
+/// Turn biased stored values into volume values: round((real value - base) / step), kept in 0..65535.
+pub fn settle_volume(doc: Doc, d: [u8], g: Groups, frame: u64, f: Info, step: f64, base: f64, mut px: [u16]) {
+    let bias: i64 = if f.store.signed { 32768 } else { 0 }
+    let ml = doc.at_top(0x0028_3000).is_some()
+    let (slope, inter) = doc.rescale(d, g, frame)
+    let whole = (inter - base) / step
+    if !ml && slope == step && whole == std.f64.floor(whole) && std.f64.abs(whole) < 1e6 {
+        // Same step as the file: only a whole-number shift, eight at a time.
+        shift_by(whole.to_i32() - bias.to_i32(), mut px)
+        return
+    }
+    let t = Vec.filled<u16>(65536, 0)
+    for i in 0..65536u64 {
+        let v = (i.to_i64() - bias).to_f64()
+        let x = if ml { doc.modality(d, g, frame, f.store.signed, v) } else { v * slope + inter }
+        t[i] = std.num.clamp((x - base) / step + 0.5, 0.0, 65535.0).to_u16()
+    }
+    for i in 0..px.len() { px[i] = t[px[i].to_u64()] }
+}
+
+@overflow(wrap)
+priv fn shift_by(by: i32, mut px: [u16]) {
+    for i in 0..px.len() { px[i] = std.num.clamp(px[i].to_i32() + by, 0, 65535).to_u16() }
+}
+
+/// A flat cut: the patient point of the output's top-left pixel centre, and the steps right and down in mm.
+@derive(Copy)
+pub struct Cut {
+    pub at: [f64; 3]
+    pub right: [f64; 3]
+    pub down: [f64; 3]
+    /// Slab: how many samples, how far apart, and what to keep of them (0 mean, 1 largest, 2 smallest).
+    pub layers: u64
+    pub gap: f64
+    pub mode: u32
+}
+
+/// Draw a cut. `lut` maps volume values to gray; points outside the volume become `back`.
+pub fn cut(vox: [u16], g: Grid, c: Cut, lut: [u8], back: u32, cw: u64, ch: u64, mut out: [u32]) fails { Bad } {
+    let plane = g.w * g.h
+    if vox.len() < plane * g.n || lut.len() != 65536 || out.len() < cw * ch { fail .BufferTooSmall }
+    if cw > 8192 || ch > 8192 || c.layers == 0 || c.layers > 512 { fail .BadSize }
+    if g.n < 2 || g.w < 2 || g.h < 2 { fail .NoSeries }
+    if g.t.len() != g.n || g.ox.len() != g.n || g.oy.len() != g.n { fail .BufferTooSmall }
+    // Everything in volume steps: x across, y down, z along the normal in mm.
+    let away = cross(c.right, c.down)
+    let len = std.f64.sqrt(dot(away, away))
+    if !(len > 0.0) { fail .BadValue }
+    let a = [c.at[0] - g.at[0], c.at[1] - g.at[1], c.at[2] - g.at[2]]
+    let p0 = into(g, a)
+    let du = into(g, c.right)
+    let dv = into(g, c.down)
+    let dw = into(g, [away[0] / len * c.gap, away[1] / len * c.gap, away[2] / len * c.gap])
+    let mid = (c.layers - 1).to_f64() / 2.0
+    let n = c.layers.to_f64()
+    let inv = 1.0 / g.step
+    for y in 0..ch {
+        let fy = y.to_f64()
+        let k: u64 = 0
+        for x in 0..cw {
+            let fx = x.to_f64()
+            let sum: f64 = 0.0
+            let hits: f64 = 0.0
+            let best: f64 = if c.mode == 2 { 1e9 } else { -1.0 }
+            for l in 0..c.layers {
+                let q = l.to_f64() - mid
+                let z = p0[2] + du[2] * fx + dv[2] * fy + dw[2] * q
+                // Half a slice beyond the ends still belongs to the end slices.
+                if !(z > -0.5 * g.step && z < g.t[g.n - 1] + 0.5 * g.step) { continue }
+                z = std.num.clamp(z, 0.0, g.t[g.n - 1])
+                // Find the slice below, starting from a guess that is right for even spacing.
+                if k + 1 >= g.n || g.t[k] > z || g.t[k + 1] < z {
+                    k = std.num.min((z * inv).to_u64(), g.n - 2)
+                    while k > 0 && g.t[k] > z { k -= 1 }
+                    while k + 2 < g.n && g.t[k + 1] < z { k += 1 }
+                }
+                let u = p0[0] + du[0] * fx + dv[0] * fy + dw[0] * q
+                let v = p0[1] + du[1] * fx + dv[1] * fy + dw[1] * q
+                let f = (z - g.t[k]) / (g.t[k + 1] - g.t[k])
+                let s0 = flat(vox[k * plane..(k + 1) * plane], g.w, g.h, u - g.ox[k], v - g.oy[k])
+                let s1 = flat(vox[(k + 1) * plane..(k + 2) * plane], g.w, g.h, u - g.ox[k + 1], v - g.oy[k + 1])
+                if s0 < 0.0 && s1 < 0.0 { continue }
+                let s = if s0 < 0.0 { s1 } else if s1 < 0.0 { s0 } else { s0 + (s1 - s0) * f }
+                hits += 1.0
+                if c.mode == 0 { sum += s } else if c.mode == 1 { best = std.num.max(best, s) } else { best = std.num.min(best, s) }
+            }
+            if hits == 0.0 {
+                out[y * cw + x] = back
+            } else {
+                let s = if c.mode == 0 { sum / hits } else { best }
+                let gray = lut[std.num.min((s + 0.5).to_u64(), 65535)].to_u32()
+                out[y * cw + x] = 0xFF00_0000 | (gray << 16) | (gray << 8) | gray
+            }
+        }
+    }
+}
+
+/// A direction in mm as pixels across, pixels down, and mm along the normal.
+fn into(g: Grid, v: [f64; 3]) -> [f64; 3] { [dot(v, g.right) / g.col, dot(v, g.down) / g.row, dot(v, g.normal)] }
+
+/// Value between four pixels, -1 outside.
+@inline(always)
+priv fn flat(px: [u16], w: u64, h: u64, u: f64, v: f64) -> f64 {
+    if !(u > -0.5 && v > -0.5 && u < w.to_f64() - 0.5 && v < h.to_f64() - 0.5) { return -1.0 }
+    let x = std.num.max(u, 0.0)
+    let y = std.num.max(v, 0.0)
+    let i = std.num.min(x.to_u64(), w - 2)
+    let j = std.num.min(y.to_u64(), h - 2)
+    let fx = std.num.min(x - i.to_f64(), 1.0)
+    let fy = std.num.min(y - j.to_f64(), 1.0)
+    let o = j * w + i
+    if o + w + 1 >= px.len() { return -1.0 }
+    let a = px[o].to_f64()
+    let b = px[o + 1].to_f64()
+    let c = px[o + w].to_f64()
+    let d = px[o + w + 1].to_f64()
+    let t = a + (b - a) * fx
+    let s = c + (d - c) * fx
+    t + (s - t) * fy
+}
+
+/// Volume value at a patient point, or `.None` outside.
+pub fn sample(vox: [u16], g: Grid, p: [f64; 3]) -> Option<f64> {
+    let q = into(g, [p[0] - g.at[0], p[1] - g.at[1], p[2] - g.at[2]])
+    let z = q[2]
+    if !(z > -0.5 * g.step && z < g.t[g.n - 1] + 0.5 * g.step) { return .None }
+    let k: u64 = 0
+    for i in 1..g.n { if std.f64.abs(g.t[i] - z) < std.f64.abs(g.t[k] - z) { k = i } }
+    let plane = g.w * g.h
+    if vox.len() < (k + 1) * plane { return .None }
+    let u = std.f64.floor(q[0] - g.ox[k] + 0.5)
+    let v = std.f64.floor(q[1] - g.oy[k] + 0.5)
+    if !(u >= 0.0 && v >= 0.0 && u < g.w.to_f64() && v < g.h.to_f64()) { return .None }
+    .Some(vox[k * plane + v.to_u64() * g.w + u.to_u64()].to_f64())
+}
+
+/// Gray table for a volume with values `base + step * v`.
+pub fn volume_lut(step: f64, base: f64, v: Voi, mut out: [u8]) fails { Bad } {
+    if out.len() != 65536 || !(step > 0.0) { fail .BufferTooSmall }
+    let w = std.num.max(v.width, 1e-9)
+    for i in 0..65536u64 {
+        let y = std.num.clamp((base + step * i.to_f64() - v.center) / w + 0.5, 0.0, 1.0)
+        out[i] = ((if v.invert { 1.0 - y } else { y }) * 255.0 + 0.5).to_u8()
+    }
+}

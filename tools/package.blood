@@ -1,0 +1,5 @@
+Package {
+    name: "bloodicom_tools"
+    version: "0.1.0"
+    entry: "bloodicom_tools.main"
+}

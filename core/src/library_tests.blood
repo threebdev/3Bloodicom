@@ -1,0 +1,281 @@
+namespace bloodicom
+
+// Made-up files, built by hand here, so that no real picture is needed to test the library.
+
+struct Maker {
+    b: std.bytes.Bytes
+}
+
+fn Maker.new() -> Maker {
+    let m = Maker { b: std.bytes.Bytes.new() }
+    for _ in 0..128u64 { m.b.push_byte(0) }
+    m.b.push_str("DICM")
+    m.text(0x0002_0010, "UI", "1.2.840.10008.1.2.1")
+    m
+}
+
+fn Maker.text(mut m: Maker, tag: u32, v: str, s: str) {
+    let odd = (s.len() & 1) == 1
+    m.b.push_u16_le((tag >> 16).to_u16())
+    m.b.push_u16_le(tag.to_u16())
+    m.b.push_str(v)
+    m.b.push_u16_le((s.len() + (if odd { 1u64 } else { 0u64 })).to_u16())
+    m.b.push_str(s)
+    if odd { m.b.push_byte(if v == "UI" { 0 } else { ' ' }) }
+}
+
+fn Maker.us(mut m: Maker, tag: u32, x: u16) {
+    m.b.push_u16_le((tag >> 16).to_u16())
+    m.b.push_u16_le(tag.to_u16())
+    m.b.push_str("US")
+    m.b.push_u16_le(2)
+    m.b.push_u16_le(x)
+}
+
+fn Maker.long(mut m: Maker, tag: u32, v: str, body: [u8]) {
+    m.b.push_u16_le((tag >> 16).to_u16())
+    m.b.push_u16_le(tag.to_u16())
+    m.b.push_str(v)
+    m.b.push_u16_le(0)
+    m.b.push_u32_le(body.len().to_u32())
+    m.b.push_bytes(body)
+}
+
+fn Maker.picture(mut m: Maker, w: u16, h: u16, alloc: u16, stored: u16, signed: u16, px: [u8]) {
+    m.us(0x0028_0002, 1)
+    m.text(0x0028_0004, "CS", "MONOCHROME2")
+    m.us(0x0028_0010, h)
+    m.us(0x0028_0011, w)
+    m.us(0x0028_0100, alloc)
+    m.us(0x0028_0101, stored)
+    m.us(0x0028_0102, stored - 1)
+    m.us(0x0028_0103, signed)
+    m.long(0x7FE0_0010, "OW", px)
+}
+
+fn Maker.done(m: Maker) -> Vec<u8> { std.slice.to_vec(m.b.view_of()) }
+
+fn person() -> Vec<u8> {
+    let m = Maker.new()
+    m.text(0x0008_0005, "CS", "ISO_IR 100")
+    m.text(0x0008_0016, "UI", "1.2.840.10008.5.1.4.1.1.1")
+    m.text(0x0008_0018, "UI", "1.2.3.4")
+    m.text(0x0008_0020, "DA", "20240229")
+    m.text(0x0008_0060, "CS", "CR")
+    m.text(0x0008_1030, "LO", "Chest of Jo Doe")
+    m.text(0x0009_0010, "LO", "MAKER")
+    m.text(0x0009_1001, "LO", "Jo Doe again")
+    m.text(0x0010_0010, "PN", "Doe^Jo")
+    m.text(0x0010_0020, "LO", "ID-77")
+    m.text(0x0020_000D, "UI", "1.2.3")
+    m.picture(2, 2, 16, 12, 0, [1u8, 0, 2, 0, 3, 0, 4, 0])
+    m.done()
+}
+
+fn holds(d: [u8], s: str) -> bool {
+    let n = std.bytes.of_str(s)
+    for i in 0..d.len() - n.len() { if d[i..i + n.len()].eq(n) { return true } }
+    false
+}
+
+test "dictionary: keyword, number and VR agree" {
+    assert (tag_of(b"PatientName") ?? 0) == 0x0010_0010
+    assert (tag_of(b"0010,0010") ?? 0) == 0x0010_0010
+    assert (tag_of(b"7fe00010") ?? 0) == PIXEL_DATA
+    assert tag_of(b"PatientNam").is_none()
+    assert keyword_of(0x0020_0037).eq(b"ImageOrientationPatient")
+    assert vr_of(0x0020_0037) == vr('D', 'S')
+    assert vr_of(0x6002_0010) == vr('U', 'S')
+    assert vr_of(0x0009_0010) == vr('L', 'O')
+    assert vr_of(0x0009_1001) == 0
+}
+
+test "changing tags keeps everything else" {
+    let f = open(person())?
+    let out = f.edit([
+        Edit { tag: 0x0010_0010, value: std.bytes.of_str("Zoë^A") },
+        Edit { tag: 0x0008_1030, drop: true },
+        Edit { tag: 0x0028_1050, value: std.bytes.of_str("40\\50") },
+    ])?
+    let g = open(out)?
+    assert g.text(0x0010_0010) == "Zoë^A"
+    assert g.text(0x0008_1030) == ""
+    assert g.text(0x0009_1001) == "Jo Doe again"
+    assert (g.number(0x0028_1050, 1) ?? 0.0) == 50.0
+    assert g.pixels(0)?[3] == 4
+    // Nothing asked, nothing changed after the meta group.
+    let same = f.edit([])?
+    let h = open(same)?
+    assert h.bytes.view_of()[h.doc.ds_at..].eq(f.bytes.view_of()[f.doc.ds_at..])
+}
+
+test "values that do not fit are refused" {
+    let f = open(person())?
+    for e in [(0x0008_0020u32, "2024-02-29"), (0x0008_0018, "1.2.x"), (0x0028_1050, "forty"), (0x0008_0060, "cr"), (0x0028_0010, "5"), (0x7FE0_0010, "0")] {
+        let r = try f.edit([Edit { tag: e.0, value: std.bytes.of_str(e.1) }])
+        assert r.is_err()
+    }
+}
+
+test "cleaning removes the patient and keeps the picture" {
+    let f = open(person())?
+    let how = Deid { key: std.bytes.of_str("0123456789abcdef") }
+    let c = f.deidentify([], how)?
+    let g = open(c.bytes)?
+    for s in ["Doe", "ID-77", "MAKER", "20240229", "1.2.3.4"] { assert !holds(g.bytes, s) }
+    assert g.text(0x0012_0062) == "YES"
+    assert g.text(0x0008_0060) == "CR"
+    assert g.pixels(0)?[2] == 3
+    assert c.burned is .NotSaid
+    // The same key gives the same new UID, another key another one.
+    let again = f.deidentify([], Deid { key: std.bytes.of_str("0123456789abcdef") })?
+    let other = f.deidentify([], Deid { key: std.bytes.of_str("another secret key") })?
+    assert open(again.bytes)?.text(0x0020_000D) == g.text(0x0020_000D)
+    assert open(other.bytes)?.text(0x0020_000D) != g.text(0x0020_000D)
+    let short = try f.deidentify([], Deid { key: std.bytes.of_str("short") })
+    assert short.is_err()
+}
+
+test "dates move by whole days, across leap years" {
+    assert moved(b"20240229", 1).view_of().eq(b"20240301")
+    assert moved(b"20240301", -1).view_of().eq(b"20240229")
+    assert moved(b"19991231235959", 1).view_of().eq(b"20000101235959")
+    assert moved(b"20230101", -365).view_of().eq(b"20220101")
+    assert moved(b"2023", 5).len() == 0
+}
+
+test "length scale says where it comes from" {
+    let plain = open(person())?
+    assert plain.scale(0).from is .Nothing
+    assert plain.measure(0, (0.0, 0.0), (3.0, 4.0)).is_none()
+    let f = open(plain.edit([Edit { tag: 0x0018_1164, value: std.bytes.of_str("0.1\\0.2") }])?)?
+    assert f.scale(0).from is .Detector
+    assert std.f64.abs((f.measure(0, (0.0, 0.0), (30.0, 40.0)) ?? 0.0) - std.f64.sqrt(52.0)) < 1e-9
+    let m = open(f.edit([Edit { tag: 0x0018_1114, value: std.bytes.of_str("1.25") }])?)?
+    assert m.scale(0).from is .Estimated
+    assert std.f64.abs(m.scale(0).row - 0.08) < 1e-12
+    let k = open(f.edit([Edit { tag: 0x0028_0030, value: std.bytes.of_str("0.09\\0.18") }])?)?
+    assert k.scale(0).from is .Corrected
+    let c = open(plain.edit([Edit { tag: 0x0028_0030, value: std.bytes.of_str("0.5\\0.5") }, Edit { tag: 0x0008_0060, value: std.bytes.of_str("CT") }])?)?
+    assert c.scale(0).from is .Patient
+}
+
+test "signed values and one-bit pictures" {
+    let m = Maker.new()
+    m.picture(2, 1, 16, 12, 1, [0xFFu8, 0x0F, 0x01, 0x00])
+    let px = open(m.done())?.pixels(0)?
+    assert px[0] == 32767
+    assert px[1] == 32769
+    let q = Maker.new()
+    q.picture(10, 1, 1, 1, 0, [0b0000_0101u8, 0b10])
+    let bits = open(q.done())?.pixels(0)?
+    assert bits[0] == 1 && bits[1] == 0 && bits[2] == 1 && bits[9] == 1
+}
+
+test "PNG inflates back to the same rows, JPEG reads back close" {
+    let w: u64 = 37
+    let h: u64 = 21
+    let px: Vec<u8> = []
+    for i in 0..w * h { px.push(((i * 7 + (i / w) * 13) % 256).to_u8()) }
+    let p = png(px, w, h, 1, 8, (0.5, 0.25))?
+    // IHDR 25 bytes after the 8-byte mark, pHYs 21, then IDAT.
+    let at: u64 = 8 + 25 + 21
+    assert p.view_of()[at + 4..at + 8].eq(b"IDAT")
+    let n = std.bytes.load_u32_be(p, at).to_u64()
+    let raw = std.compress.deflate.inflate_zlib(p.view_of()[at + 8..at + 8 + n], std.compress.deflate.Options {})?
+    assert raw.len() == (w + 1) * h
+    // Undo the filters.
+    let back = Vec.filled<u8>(w * h, 0)
+    for y in 0..h {
+        for x in 0..w {
+            let a: u32 = if x > 0 { back[y * w + x - 1].to_u32() } else { 0 }
+            let b: u32 = if y > 0 { back[(y - 1) * w + x].to_u32() } else { 0 }
+            let k = raw[y * (w + 1)]
+            let add = if k == 1 { a } else if k == 2 { b } else { (a + b) / 2 }
+            back[y * w + x] = ((raw[y * (w + 1) + 1 + x].to_u32() + add) & 255).to_u8()
+        }
+    }
+    assert back.view_of().eq(px)
+    let soft: Vec<u8> = []
+    for i in 0..w * h { soft.push((3 * (i % w) + 2 * (i / w)).to_u8()) }
+    let j = jpeg_out(Picture { w, h, nc: 1, data: soft.clone() }, 95, (0.0, 0.0))?
+    let out = Vec.filled<u16>(w * h, 0)
+    jpeg(j, w, h, 1, false, mut out)?
+    for i in 0..w * h { assert std.num.max(out[i], soft[i].to_u16()) - std.num.min(out[i], soft[i].to_u16()) <= 3 }
+}
+
+/// A slice of a made-up block whose value is a straight-line function of the patient position.
+fn tilted(t: f64, slant: f64) -> Slice {
+    let c = std.f64.cos(0.3)
+    let s = std.f64.sin(0.3)
+    let right = [c, s, 0.0]
+    let down = [-0.8 * s, 0.8 * c, 0.6]
+    let n = cross(right, down)
+    Slice {
+        plane: Plane { at: [10.0 + n[0] * t + down[0] * slant * t, -5.0 + n[1] * t + down[1] * slant * t, 3.0 + n[2] * t + down[2] * slant * t], right, down, thick: 1.0 },
+        placed: true, w: 24, h: 20, row: 1.5, col: 0.75, number: 0.0,
+    }
+}
+
+fn field(p: [f64; 3]) -> f64 { 20000.0 + 100.0 * p[0] - 60.0 * p[1] + 150.0 * p[2] }
+
+test "cuts through a tilted, unevenly spaced block are exact" {
+    let s: Vec<Slice> = []
+    for t in [0.0f64, 2.0, 3.5, 7.0, 8.0] { s.push(tilted(t, 0.4)) }
+    let g = grid(s)?
+    let vox: Vec<u16> = []
+    for k in s {
+        for y in 0..20u64 {
+            for x in 0..24u64 {
+                let u = x.to_f64() * k.col
+                let v = y.to_f64() * k.row
+                let p = [k.plane.at[0] + k.plane.right[0] * u + k.plane.down[0] * v, k.plane.at[1] + k.plane.right[1] * u + k.plane.down[1] * v, k.plane.at[2] + k.plane.right[2] * u + k.plane.down[2] * v]
+                vox.push((field(p) + 0.5).to_u16())
+            }
+        }
+    }
+    let lut = Vec.filled<u8>(65536, 0)
+    for i in 0..65536u64 { lut[i] = (i / 256).to_u8() }
+    // A cut that crosses the slices at an angle, through the middle of the block.
+    let mid = [g.at[0] + g.right[0] * 8.0 + g.down[0] * 14.0 + g.normal[0] * 4.0, g.at[1] + g.right[1] * 8.0 + g.down[1] * 14.0 + g.normal[1] * 4.0, g.at[2] + g.right[2] * 8.0 + g.down[2] * 14.0 + g.normal[2] * 4.0]
+    let c = Cut { at: mid, right: [0.2, 0.1, 0.0], down: [0.0, 0.1, 0.2], layers: 1, gap: 0.0, mode: 0 }
+    let out = Vec.filled<u32>(100, 0)
+    cut(vox, g, c, lut, 0, 10, 10, mut out)?
+    for y in 0..10u64 {
+        for x in 0..10u64 {
+            let p = [mid[0] + 0.2 * x.to_f64(), mid[1] + 0.1 * x.to_f64() + 0.1 * y.to_f64(), mid[2] + 0.2 * y.to_f64()]
+            let want = (field(p) / 256.0).to_i64()
+            let got = (out[y * 10 + x] & 255).to_i64()
+            assert got - want <= 1 && want - got <= 1
+        }
+    }
+}
+
+test "frames sort by position, and repeats form their own stack" {
+    let s: Vec<Slice> = []
+    for t in [4.0f64, 0.0, 2.0, 0.0, 4.0, 2.0] { s.push(tilted(t, 0.0)) }
+    for i in 0..6u64 { s[i].number = i.to_f64() }
+    let seats = arrange(s)
+    assert seats[1].stack == 0 && seats[1].place == 0
+    assert seats[2].stack == 0 && seats[2].place == 1
+    assert seats[0].stack == 0 && seats[0].place == 2
+    assert seats[3].stack == 1 && seats[3].place == 0
+    assert seats[5].stack == 1 && seats[5].place == 1
+}
+
+test "every cut and every flipped byte of a file is refused or read, never a crash" {
+    let whole = person()
+    for n in 0..whole.len() {
+        let r = try open(std.slice.to_vec(whole.view_of()[0..n]))
+        if r is .Ok(f) { let _ = try f.edit([]) }
+    }
+    for n in 0..whole.len() {
+        let d = whole.clone()
+        d[n] = d[n] ^ 0xFF
+        let r = try open(d)
+        if r is .Ok(f) {
+            let _ = try f.pixels(0)
+            let _ = try f.deidentify([], Deid { key: std.bytes.of_str("0123456789abcdef") })
+        }
+    }
+}

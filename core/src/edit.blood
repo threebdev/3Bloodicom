@@ -1,0 +1,460 @@
+namespace bloodicom
+
+// Writing DICOM back. The file is copied element by element, so whatever is not changed stays the same
+// bytes, private tags and pixels included. The file meta group is written fresh.
+
+/// One change to the top level of a file.
+pub struct Edit {
+    pub tag: u32
+    /// Text in UTF-8, numbers as text, several values with a backslash between. Ignored when `drop` is set.
+    pub value: Vec<u8> = []
+    /// `value` is the exact bytes to store.
+    pub raw: bool = false
+    pub drop: bool = false
+}
+
+/// This writer's name in the files it makes (a UID made from a random UUID).
+const WRITER_UID: str = "2.25.73708833233106850677582787763445043892"
+const WRITER: str = "BLOOD_DCM_01"
+
+enum Act {
+    Keep
+    Drop
+    Put
+    /// For sequences: go on inside.
+    Enter
+}
+
+struct Work {
+    explicit: bool
+    big: bool
+    signed: bool
+    /// Sorted changes, and up to which of them new tags have been put in.
+    edits: Vec<Edit>
+    /// For each change: whether its tag stands in the file, and whether it has been made.
+    here: Vec<bool>
+    done: Vec<bool>
+    next: u64 = 0
+    /// The item being copied holds a code from a published list.
+    coded: bool = false
+    utf8: bool
+    latin: bool
+    deid: Option<Deid>
+    /// Compressed pixels that came with a stated length get the usual open form.
+    reopen: bool = false
+    /// The file calls itself explicit but holds elements that do not say their kind. They are written with it.
+    loose: bool = false
+    /// The pixels are compressed.
+    packed: bool = false
+}
+
+/// Tags that describe the pixels or the file form. Changing them alone would break the picture.
+pub fn locked(tag: u32) -> bool {
+    let g = tag >> 16
+    if g == 2 || g == 0 || g == 0x7FE0 || g == 0xFFFE || tag == 0x0008_0005 { return true }
+    g == 0x28 && ((tag & 0xFFFF) <= 0x14 && tag != 0x0028_0009 || (tag & 0xFFFF) >= 0x100 && (tag & 0xFFFF) <= 0x103)
+}
+
+priv fn put_u16(mut o: std.bytes.Bytes, v: u32, big: bool) { if big { o.push_u16_be(v.to_u16()) } else { o.push_u16_le(v.to_u16()) } }
+priv fn put_u32(mut o: std.bytes.Bytes, v: u32, big: bool) { if big { o.push_u32_be(v) } else { o.push_u32_le(v) } }
+
+fn put_head(mut o: std.bytes.Bytes, tag: u32, v: u32, len: u32, explicit: bool, big: bool) fails { Bad } {
+    put_u16(mut o, tag >> 16, big)
+    put_u16(mut o, tag & 0xFFFF, big)
+    if tag >> 16 != 0xFFFE && explicit {
+        o.push_byte((v >> 8).to_u8())
+        o.push_byte((v & 255).to_u8())
+        if !long_vr(v) {
+            if len > 65534 { fail .BadValue }
+            put_u16(mut o, len, big)
+            return
+        }
+        put_u16(mut o, 0, big)
+    }
+    put_u32(mut o, len, big)
+}
+
+fn put_value(mut o: std.bytes.Bytes, tag: u32, v: u32, body: [u8], explicit: bool, big: bool) fails { Bad } {
+    let odd = (body.len() & 1) == 1
+    put_head(mut o, tag, v, (body.len() + (if odd { 1u64 } else { 0u64 })).to_u32(), explicit, big)?
+    o.push_bytes(body)
+    if odd { o.push_byte(if v == vr('U', 'I') || v == OB || v == UN { 0 } else { ' ' }) }
+}
+
+/// Most characters one value may have, by VR; 0 for no limit.
+priv fn longest(v: u32) -> u64 {
+    if v == vr('A', 'E') || v == vr('C', 'S') || v == vr('D', 'S') || v == vr('S', 'H') || v == vr('T', 'M') { return 16 }
+    if v == vr('I', 'S') { return 12 }
+    if v == vr('D', 'A') { return 8 }
+    if v == vr('A', 'S') { return 4 }
+    if v == vr('L', 'O') || v == vr('U', 'I') { return 64 }
+    if v == vr('D', 'T') { return 26 }
+    if v == vr('P', 'N') { return 194 }
+    0
+}
+
+priv fn letters(s: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in s { if (c & 0xC0) != 0x80 { n += 1 } }
+    n
+}
+
+/// Check one text value against its VR.
+priv fn check_text(v: u32, s: [u8]) fails { Bad } {
+    let most = longest(v)
+    if most > 0 && letters(s) > most { fail .BadValue }
+    if s.len() == 0 { return }
+    for c in s {
+        let digit = c >= '0' && c <= '9'
+        if v == vr('U', 'I') && !(digit || c == '.') { fail .BadValue }
+        if v == vr('D', 'A') && !digit { fail .BadValue }
+        if v == vr('T', 'M') && !(digit || c == '.') { fail .BadValue }
+        if v == vr('C', 'S') && !(digit || c == ' ' || c == '_' || (c >= 'A' && c <= 'Z')) { fail .BadValue }
+        if c < 32 && c != 10 && c != 13 && c != 12 && c != 9 { fail .BadValue }
+    }
+    if v == vr('D', 'A') || v == vr('D', 'T') {
+        // A date may be moved by no days only if it is one. DT may stop early (a year, a month).
+        if v == vr('D', 'A') && s.len() != 8 { fail .BadValue }
+        if s.len() >= 8 && moved(s, 0).len() == 0 { fail .BadValue }
+        if s.len() < 8 {
+            for c in s { if c < '0' || c > '9' { fail .BadValue } }
+            if s.len() != 4 && s.len() != 6 { fail .BadValue }
+        }
+    }
+    if v == vr('A', 'S') {
+        if s.len() != 4 || !(s[3] == 'D' || s[3] == 'W' || s[3] == 'M' || s[3] == 'Y') { fail .BadValue }
+        for i in 0..3u64 { if s[i] < '0' || s[i] > '9' { fail .BadValue } }
+    }
+    if v == vr('D', 'S') || v == vr('I', 'S') {
+        let x = parse_ds(s)
+        if !(x is .Some(n) && std.f64.abs(n) < 1e300) { fail .BadValue }
+        if v == vr('I', 'S') {
+            for c in s { if c == '.' || c == 'e' || c == 'E' { fail .BadValue } }
+            if x is .Some(n) { if n < -2147483648.0 || n > 2147483647.0 { fail .BadValue } }
+        }
+    }
+}
+
+/// A value as the bytes the file needs.
+fn encode(v: u32, text: [u8], w: Work) -> Vec<u8> fails { Bad } {
+    let big = w.big
+    let o = std.bytes.Bytes.new()
+    let bytes: u64 = if v == vr('U', 'S') || v == vr('S', 'S') { 2 } else if v == vr('U', 'L') || v == vr('S', 'L') || v == vr('F', 'L') || v == vr('A', 'T') { 4 } else if v == vr('F', 'D') { 8 } else { 0 }
+    if bytes > 0 {
+        if text.len() == 0 { return [] }
+        let a: u64 = 0
+        while a <= text.len() {
+            let b = a
+            while b < text.len() && text[b] != '\\' { b += 1 }
+            if v == vr('A', 'T') {
+                let .Some(t) = tag_of(text[a..b]) else { fail .BadValue }
+                put_u16(mut o, t >> 16, big)
+                put_u16(mut o, t & 0xFFFF, big)
+            } else {
+                let .Some(x) = parse_ds(text[a..b]) else { fail .BadValue }
+                let whole = x == std.f64.floor(x)
+                if v == vr('F', 'L') {
+                    put_u32(mut o, std.f32.to_bits(x.to_f32()), big)
+                } else if v == vr('F', 'D') {
+                    let q = std.f64.to_bits(x)
+                    put_u32(mut o, (if big { q >> 32 } else { q & 0xFFFF_FFFF }).to_u32(), big)
+                    put_u32(mut o, (if big { q & 0xFFFF_FFFF } else { q >> 32 }).to_u32(), big)
+                } else {
+                    let sign = v == vr('S', 'S') || v == vr('S', 'L')
+                    let top = if bytes == 2 { 65536.0f64 } else { 4294967296.0 }
+                    let lo = if sign { 0.0 - top / 2.0 } else { 0.0 }
+                    if !whole || x < lo || x >= lo + top { fail .BadValue }
+                    let u = (if x < 0.0 { x + top } else { x }).to_u64().to_u32()
+                    if bytes == 2 { put_u16(mut o, u, big) } else { put_u32(mut o, u, big) }
+                }
+            }
+            a = b + 1
+        }
+        return o.into_vec()
+    }
+    if v == SQ || v == OB || v == OW || v == UN || v == 0 || v == vr('O', 'F') || v == vr('O', 'D') || v == vr('O', 'L') || v == vr('O', 'V') || v == vr('S', 'V') || v == vr('U', 'V') { fail .BadValue }
+    let single = v == vr('L', 'T') || v == vr('S', 'T') || v == vr('U', 'T') || v == vr('U', 'R')
+    if single {
+        check_text(v, text)?
+    } else {
+        let a: u64 = 0
+        while a <= text.len() {
+            let b = a
+            while b < text.len() && text[b] != '\\' { b += 1 }
+            check_text(v, text[a..b])?
+            a = b + 1
+        }
+    }
+    let plain = true
+    for c in text { if c >= 128 { plain = false } }
+    if plain || w.utf8 {
+        o.push_bytes(text)
+        return o.into_vec()
+    }
+    if !w.latin { fail .Letters }
+    // UTF-8 to Latin-1, for files that say ISO_IR 100.
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        if c < 128 {
+            o.push_byte(c)
+            i += 1
+        } else if (c == 0xC2 || c == 0xC3) && i + 1 < text.len() {
+            o.push_byte(((c & 3) << 6) | (text[i + 1] & 0x3F))
+            i += 2
+        } else {
+            fail .Letters
+        }
+    }
+    o.into_vec()
+}
+
+/// True for VRs whose bytes depend on the file's character set.
+priv fn worded(v: u32) -> bool {
+    v == vr('P', 'N') || v == vr('L', 'O') || v == vr('S', 'H') || v == vr('L', 'T') || v == vr('S', 'T') || v == vr('U', 'T') || v == vr('U', 'C')
+}
+
+/// New values that belong before `tag` (or all that are left, with `tag` at its largest).
+priv fn insert_before(mut w: Work, tag: u32, mut o: std.bytes.Bytes) fails { Bad } {
+    while w.next < w.edits.len() && w.edits[w.next].tag < tag {
+        let t = w.edits[w.next].tag
+        if !w.here[w.next] && !w.edits[w.next].drop { put_edit(w, w.next, vr_of(t), mut o)? }
+        w.next += 1
+    }
+}
+
+priv fn put_edit(w: Work, i: u64, v0: u32, mut o: std.bytes.Bytes) fails { Bad } {
+    let e = w.edits[i]
+    let v = v0
+    if v == XS { v = if w.signed { vr('S', 'S') } else { vr('U', 'S') } }
+    if e.raw {
+        put_value(mut o, e.tag, if v == 0 { UN } else { v }, e.value, w.explicit, w.big)?
+        return
+    }
+    if v == 0 { fail .NoSuchTag }
+    let bytes = encode(v, e.value, w)?
+    put_value(mut o, e.tag, v, bytes, w.explicit, w.big)?
+}
+
+/// Copy the elements in [from, to), making the changes. `open` data sets end at an item delimiter.
+/// Returns where it stopped.
+priv fn copy_set(d: [u8], from: u64, to: u64, deep: u32, explicit: bool, open: bool, mut w: Work, mut o: std.bytes.Bytes) -> u64 fails { Bad } {
+    if deep > MAX_DEPTH { fail .TooDeep }
+    let at = from
+    while at + 8 <= to {
+        let h = head(d, at, explicit, w.big)?
+        if h.tag == ITEM_END || h.tag == SEQ_END {
+            if open { return h.body }
+            at = h.body
+            continue
+        }
+        let v = h.vr
+        if v == XS { v = if w.signed { vr('S', 'S') } else { vr('U', 'S') } }
+        let hidden = v == UN && h.len != UNDEF && h.len >= 8 && vr_of(h.tag) == SQ && u32_at(d, h.body, false) == 0xE000_FFFE
+        let pixels = h.tag == PIXEL_DATA
+        let seq = !pixels && (h.len == UNDEF || v == SQ || hidden)
+        let end = at
+        if h.len != UNDEF {
+            end = h.body + h.len.to_u64()
+            if end > to { fail .Truncated }
+        } else if pixels {
+            end = skip_fragments(d, h.body, to, w.big)?
+        }
+        let change: Option<u64> = .None
+        if deep == 0 {
+            insert_before(mut w, h.tag, mut o)?
+            for i in 0..w.edits.len() { if w.edits[i].tag == h.tag { change = .Some(i) } }
+        }
+        let act: Act = .Keep
+        let fresh: Vec<u8> = []
+        if (h.tag & 0xFFFF) == 0 && h.tag != 0 {
+            // Group lengths are retired, and would be wrong after a change.
+            act = .Drop
+        } else if change is .Some(i) {
+            // Some files hold a tag twice, or out of order. The first place gets the new value, no other keeps the old one.
+            if !w.done[i] && !w.edits[i].drop {
+                let v1 = if v == 0 || v == UN { vr_of(h.tag) } else { v }
+                put_edit(w, i, v1, mut o)?
+            }
+            w.done[i] = true
+            act = .Drop
+        } else if w.deid is .Some(r) {
+            let body = if h.len == UNDEF { d[at..at] } else { d[h.body..end] }
+            // Pixels inside a sequence are an icon or another picture of the patient.
+            act = if pixels && deep > 0 { Act.Drop } else { r.decide(h.tag, v, seq, w.coded, body, mut fresh) }
+        } else if seq && (h.len == UNDEF || (w.loose && explicit && v != UN)) {
+            // To find its end, or to write its elements in one way; other sequences are copied as they are, even odd ones.
+            act = .Enter
+        }
+        match act {
+            .Keep => {
+                if pixels && deep == 0 && w.reopen {
+                    put_head(mut o, h.tag, OB, UNDEF, explicit, w.big)?
+                    let last = d[h.body..end]
+                    let n = last.len()
+                    if n >= 8 && u32_at(last, n - 8, false) == 0xE0DD_FFFE { last = last[0..n - 8] }
+                    o.push_bytes(last)
+                    put_head(mut o, SEQ_END, 0, 0, explicit, w.big)?
+                } else if explicit && h.bare {
+                    let packed = pixels && h.len == UNDEF
+                    let kind = if packed || (pixels && w.packed) { OB } else if v == 0 || (!long_vr(v) && h.len > 65534) { UN } else { v }
+                    put_head(mut o, h.tag, kind, h.len, explicit, w.big)?
+                    o.push_bytes(d[h.body..end])
+                } else {
+                    o.push_bytes(d[at..end])
+                }
+            },
+            .Enter => { end = copy_seq(d, h, v, to, deep, explicit, hidden, mut w, mut o)? },
+            .Put => {
+                put_value(mut o, h.tag, if v == 0 { UN } else { v }, fresh, explicit, w.big)?
+                if seq && h.len == UNDEF { end = past(d, h, v, to, deep, explicit, mut w)? }
+            },
+            .Drop => { if seq && h.len == UNDEF { end = past(d, h, v, to, deep, explicit, mut w)? } },
+        }
+        at = end
+    }
+    // Zero to seven stray bytes at the very end are not an element; leave them out.
+    if deep == 0 { insert_before(mut w, 0xFFFF_FFFF, mut o)? }
+    if open { fail .Truncated }
+    to
+}
+
+/// End of a sequence of unknown length that is not wanted: copy it to nowhere, with no rules.
+priv fn past(d: [u8], h: Head, v: u32, to: u64, deep: u32, explicit: bool, mut w: Work) -> u64 fails { Bad } {
+    let bin = std.bytes.Bytes.new()
+    let idle = Work { explicit: w.explicit, big: w.big, signed: w.signed, edits: [], here: [], done: [], utf8: true, latin: false, deid: .None, loose: w.loose }
+    copy_seq(d, h, v, to, deep, explicit, false, mut idle, mut bin)?
+}
+
+/// Does the item that begins here name a published coding scheme? Its first tags say so.
+priv fn from_list(d: [u8], from: u64, to: u64, explicit: bool, big: bool) -> bool {
+    let at = from
+    while at + 8 <= to {
+        let h = head(d, at, explicit, big) catch { _ => return false }
+        if h.tag > 0x0008_0102 || h.len == UNDEF || h.body + h.len.to_u64() > to { return false }
+        if h.tag == 0x0008_0102 { return published(trimmed(text_of(d, El { tag: h.tag, vr: h.vr, depth: 0, at: h.body, len: h.len.to_u64() }))) }
+        at = h.body + h.len.to_u64()
+    }
+    false
+}
+
+priv fn copy_seq(d: [u8], h: Head, v: u32, to: u64, deep: u32, explicit: bool, hidden: bool, mut w: Work, mut o: std.bytes.Bytes) -> u64 fails { Bad } {
+    // UN content is always implicit little endian.
+    let inner = explicit && v != UN && !hidden
+    let big = w.big
+    if v == UN && explicit { w.big = false }
+    let body = std.bytes.Bytes.new()
+    let open = h.len == UNDEF
+    let stop = if open { to } else { h.body + h.len.to_u64() }
+    let at = h.body
+    let closed = !open
+    while at + 8 <= stop {
+        let i = head(d, at, inner, w.big)?
+        if i.tag == SEQ_END {
+            at = i.body
+            closed = true
+            break
+        }
+        if i.tag != ITEM { fail .BadValue }
+        let item = std.bytes.Bytes.new()
+        let was = w.coded
+        w.coded = w.deid.is_some() && from_list(d, i.body, stop, inner, w.big)
+        if i.len == UNDEF {
+            at = copy_set(d, i.body, stop, deep + 1, inner, true, mut w, mut item)?
+            put_head(mut body, ITEM, 0, UNDEF, inner, w.big)?
+            body.push_bytes(item.view_of())
+            put_head(mut body, ITEM_END, 0, 0, inner, w.big)?
+        } else {
+            let last = i.body + i.len.to_u64()
+            if last > stop { fail .Truncated }
+            let _ = copy_set(d, i.body, last, deep + 1, inner, false, mut w, mut item)?
+            put_head(mut body, ITEM, 0, item.len().to_u32(), inner, w.big)?
+            body.push_bytes(item.view_of())
+            at = last
+        }
+        w.coded = was
+    }
+    if !closed { fail .Truncated }
+    if open { put_head(mut body, SEQ_END, 0, 0, inner, w.big)? }
+    w.big = big
+    put_head(mut o, h.tag, if v == 0 { SQ } else { v }, if open { UNDEF } else { body.len().to_u32() }, explicit, big)?
+    o.push_bytes(body.view_of())
+    if open { at } else { stop }
+}
+
+/// A fresh preamble and meta group.
+priv fn meta(d: [u8], doc: Doc, set: [u8], explicit: bool, mut o: std.bytes.Bytes) fails { Bad } {
+    let m = std.bytes.Bytes.new()
+    put_value(mut m, 0x0002_0001, OB, [0u8, 1], true, false)?
+    // Class and instance UID as they now stand in the data set.
+    let class: [u8] = d[0..0]
+    if doc.find(0x0008_0016) is .Some(e) { class = text_of(d, e) } else if doc.find(0x0002_0002) is .Some(e) { class = text_of(d, e) }
+    if !uid_like(class) { class = d[0..0] }
+    put_value(mut m, 0x0002_0002, vr('U', 'I'), class, true, false)?
+    put_value(mut m, 0x0002_0003, vr('U', 'I'), set, true, false)?
+    let uid: [u8] = if doc.big { b"1.2.840.10008.1.2.2" } else if explicit { b"1.2.840.10008.1.2.1" } else { b"1.2.840.10008.1.2" }
+    if doc.syntax.len > 0 && !doc.deflated {
+        let t = text_of(d, doc.syntax)
+        // Keep the name of a compressed form; plain files get the name that matches their bytes.
+        if doc.encapsulated { uid = t }
+    }
+    put_value(mut m, 0x0002_0010, vr('U', 'I'), uid, true, false)?
+    put_value(mut m, 0x0002_0012, vr('U', 'I'), std.bytes.of_str(WRITER_UID), true, false)?
+    put_value(mut m, 0x0002_0013, vr('S', 'H'), std.bytes.of_str(WRITER), true, false)?
+    for _ in 0..128u64 { o.push_byte(0) }
+    o.push_str("DICM")
+    put_head(mut o, 0x0002_0000, vr('U', 'L'), 4, true, false)?
+    o.push_u32_le(m.len().to_u32())
+    o.push_bytes(m.view_of())
+}
+
+/// Text in the file is pure ASCII, so the character set can be named anew without touching it.
+priv fn plain_text(d: [u8], doc: Doc) -> bool {
+    for e in doc.els {
+        if worded(e.vr) || (e.vr == UN && worded(vr_of(e.tag))) { for c in text_of(d, e) { if c >= 128 || c == 27 { return false } } }
+    }
+    true
+}
+
+/// Write the file again with `edits` made at the top level, and identity removed first when `deid` is given.
+/// `d` must be the plain (inflated) bytes that `doc` was read from.
+pub fn rewrite(d: [u8], doc: Doc, edits0: Vec<Edit>, move deid: Option<Deid>) -> Vec<u8> fails { Bad } {
+    if doc.truncated { fail .Truncated }
+    // A maker's own way of writing pixels, plain but with bytes in an order that only its name tells. There is no other name for it.
+    if doc.codec is .Unknown && !doc.encapsulated { fail .UnsupportedCodec }
+    let edits: Vec<Edit> = []
+    let wide = false
+    for e in edits0 {
+        if locked(e.tag) { fail .LockedTag }
+        for c in e.value { if c >= 128 && !e.raw { wide = true } }
+        edits.push(Edit { tag: e.tag, value: e.value.clone(), raw: e.raw, drop: e.drop })
+    }
+    edits.sort_by { a, b => a.tag.cmp(b.tag) }
+    for i in 1..edits.len() { if edits[i].tag == edits[i - 1].tag { fail .BadValue } }
+    let set: [u8] = if doc.find(0x0008_0005) is .Some(e) { text_of(d, e) } else { d[0..0] }
+    let utf8 = script_of(set) is .Utf8
+    let latin = set.eq(b"ISO_IR 100")
+    if wide && !utf8 && plain_text(d, doc) {
+        utf8 = true
+        edits.push(Edit { tag: 0x0008_0005, value: std.bytes.of_str("ISO_IR 192") })
+        edits.sort_by { a, b => a.tag.cmp(b.tag) }
+    }
+    if deid.is_some() && !doc.has_pixels { fail .NotAllowed }
+    let old: Vec<u8> = if doc.find(0x0008_0018) is .Some(e) { std.slice.to_vec(text_of(d, e)) } else { [] }
+    let name = old.clone()
+    for e in edits { if e.tag == 0x0008_0018 { name = e.value.clone() } }
+    if deid is .Some(r) { if name.eq(old) && !r.keep.contains(0x0008_0018) { name = r.new_uid(old) } }
+    let here: Vec<bool> = []
+    for e in edits { here.push(doc.find(e.tag).is_some()) }
+    let done = Vec.filled<bool>(edits.len(), false)
+    let w = Work { explicit: doc.explicit, big: doc.big, signed: doc.signed, edits, here, done, utf8, latin, deid, reopen: false, loose: doc.loose, packed: doc.encapsulated }
+    if doc.encapsulated && doc.find(PIXEL_DATA) is .Some(e) { w.reopen = u32_at(d, e.at - 4, false) != UNDEF }
+    let o = std.bytes.Bytes.with_capacity(d.len() + 4096)
+    meta(d, doc, name, doc.explicit, mut o)?
+    let _ = copy_set(d, doc.ds_at, d.len(), 0, doc.explicit, false, mut w, mut o)?
+    let out = o.into_vec()
+    // Read the result back before handing it over.
+    let back = parse(out)?
+    if back.truncated || back.has_pixels != doc.has_pixels || back.pix_len != doc.pix_len || back.frags.len() != doc.frags.len() { fail .BadValue }
+    out
+}

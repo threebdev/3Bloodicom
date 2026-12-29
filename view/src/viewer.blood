@@ -1,0 +1,1199 @@
+namespace bloodicom_view
+
+// The viewer itself: what is open, what is shown where, and what every press and drag does. It draws nothing and
+// touches no page. The window around it calls `Viewer.call` with what happened and carries out the orders it gets.
+//
+// Orders (first word, then details):
+//   grid N MANY          make N places            on K                 place K is the chosen one
+//   show K TICKET SRC I  fetch slice I            solid TICKET SRC I   build a block of series SRC, fetch slice I
+//   paint K              draw place K             probe K ID JOB       read a value
+//   svg K W H TEXT       lines over place K       hud K TEXTS SLIDE MANY SMALL
+//   lens K [LEFT TOP]    magnifier, or none       bar ON HIDDEN DEAD VIEWS NOW
+//   list SERIES          the strip of series      mark ID IDS          the chosen and the shown ones
+//   menu NAMES | null    say TEXT BAD | null      flash TEXT STAYS | null
+//   details LISTS SCALE | null
+//   side OPEN            told TEXT                timer MS             tell NAME DETAIL
+//   save                 value V                  the answer to a question
+
+@derive(Copy, Eq)
+enum Menu { Presets, Thick }
+
+/// What is left to do once the slices asked for have come.
+enum After {
+    Nothing
+    /// Places were laid out anew; this one is to be the chosen one.
+    Laid { k: u64 }
+    Picked { k: u64 }
+}
+
+struct Look { voi: Option<bloodicom.Voi>, inv: bool }
+
+struct Home { list: Vec<u64>, n: u64, id: u64 }
+
+pub struct Viewer {
+    pub series: Vec<Series>
+    pub panes: Vec<Pane>
+    active: u64
+    tool: Tool
+    slab: u64
+    marks_on: bool
+    link: bool
+    /// Nobody has zoomed or moved since the last fit.
+    fitted: bool
+    /// The crossing point in the body, and the position reference it belongs to.
+    point: Option<[f64; 3]>
+    space: str
+    /// Brightness and measurements belong to a series, so they come back when it does.
+    looks: Vec<Option<Look>>
+    notes: Vec<Vec<Mark>>
+    cut_notes: Vec<Vec<Mark>>
+    /// The user's own scales: series, picture (`ALL` for a series that lies in the body), mm per unit.
+    known: Vec<(u64, u64, f64)>
+    menu: Option<Menu>
+    /// The brightness settings in the open menu.
+    offered: Vec<(str, bloodicom.Voi)>
+    playing: bool
+    after: After
+    ticket: u64
+    /// The ticket of the block that is being built, and the last question about a value.
+    built: u64
+    probes: u64
+    solid: u64
+    grid: Option<bloodicom.Grid>
+    cut_voi: bloodicom.Voi
+    cut_inv: bool
+    /// The block that is being built.
+    building: Option<u64>
+    home: Option<Home>
+    hide: bool
+    side: bool
+    /// Everyone whose pictures are open, in the order of the list.
+    /// The first series of each patient, and how the patient of each series is called.
+    people: Vec<u64>
+    names: Vec<Called>
+    /// Films that carry measurements: series, film, and what its header says, for their lengths while another film is on show.
+    films: Vec<(u64, u64, Pic)>
+    /// The film that the words beside the length scale speak of.
+    told_of: Option<(u64, u64)>
+    /// The notice on files that are not shown: how many were given, and which.
+    missed: (f64, str)
+    bar: std.bytes.Bytes
+    pub out: Out
+}
+
+const PLANES: u64 = 3
+
+priv fn slab_of(i: u64) -> (str, f64, u32) {
+    match i {
+        1 => ("5 mm average", 5.0, 0),
+        2 => ("10 mm brightest", 10.0, 1),
+        3 => ("25 mm brightest", 25.0, 1),
+        4 => ("25 mm darkest", 25.0, 2),
+        _ => ("Thin", 0.0, 0),
+    }
+}
+
+priv fn tool_name(t: Tool) -> str {
+    match t {
+        .Light => "light",
+        .Pan => "pan",
+        .Scroll => "scroll",
+        .Cross => "cross",
+        .Length => "length",
+        .Angle => "angle",
+        .Loupe => "loupe",
+    }
+}
+
+priv fn tool_of(s: str) -> Option<Tool> {
+    for t in [Tool.Light, .Pan, .Scroll, .Cross, .Length, .Angle, .Loupe] { if tool_name(t) == s { return .Some(t) } }
+    .None
+}
+
+pub fn Viewer.new() -> Viewer {
+    let v = Viewer {
+        series: [], panes: [], active: 0, tool: .Light, slab: 0, marks_on: true, link: true, fitted: true, point: .None, space: "", looks: [], notes: [], cut_notes: [[], [], []], known: [], menu: .None, offered: []
+        playing: false, after: .Nothing, ticket: 0, built: 0, probes: 0, solid: 0, grid: .None, cut_voi: bloodicom.Voi {}, cut_inv: false, building: .None, home: .None, hide: false, side: false, people: [], names: [], films: [], told_of: .None, missed: (0.0, ""), bar: std.bytes.Bytes.new(), out: Out.new()
+    }
+    v.panes.push(Pane {})
+    v
+}
+
+// ---- Looking things up ----
+
+fn Viewer.stack(v: Viewer, k: u64) -> Option<u64> { v.panes[k].stack }
+
+/// Do two places show series with one position reference?
+fn Viewer.together(v: Viewer, a: u64, b: u64) -> bool {
+    if v.panes[a].axis.is_some() || v.panes[b].axis.is_some() { return false }
+    match (v.panes[a].stack, v.panes[b].stack) {
+        (.Some(x), .Some(y)) => shares(v.series[x], v.series[y]),
+        _ => false,
+    }
+}
+
+const ALL: u64 = 0xFFFF_FFFF
+
+/// What a scale set by hand holds for: one series that lies in the body, or this one film.
+fn Viewer.film(v: Viewer, k: u64) -> (u64, u64) {
+    let s = v.panes[k].stack ?? 0
+    (s, if s < v.series.len() && v.series[s].placed { ALL } else { v.panes[k].shown })
+}
+
+fn Viewer.keep_film(mut v: Viewer, k: u64) {
+    let f = v.film(k)
+    if v.cutting() || f.1 == ALL { return }
+    for x in v.films { if x.0 == f.0 && x.1 == f.1 { return } }
+    if v.panes[k].pic is .Some(p) { v.films.push((f.0, f.1, p.clone())) }
+}
+
+/// What a measurement of the chosen series says, also when it lies on a film that is not on show.
+fn Viewer.reads(v: Viewer, m: Mark) -> str {
+    let k = v.active
+    let (s, film) = v.film(k)
+    if v.cutting() || film == ALL || m.at == v.here(k) { return v.panes[k].reading(m, v.known_at(k)) }
+    let own = 0.0
+    for x in v.known { if x.0 == s && x.1.to_i64() == m.at { own = x.2 } }
+    for x in v.films { if x.0 == s && x.1.to_i64() == m.at { return x.2.reading(m, own) } }
+    ""
+}
+
+/// The user's own scale for place `k`, 0 for none.
+fn Viewer.known_at(v: Viewer, k: u64) -> f64 {
+    let f = v.film(k)
+    for x in v.known { if x.0 == f.0 && x.1 == f.1 { return x.2 } }
+    0.0
+}
+
+fn Viewer.title(v: Viewer, s: u64) -> str { v.series[s].title(v.hide) }
+
+/// What the file says about contrast.
+fn Viewer.agent(v: Viewer, s: u64) -> str { if v.series[s].agent == "" { "" } else { "Contrast: ${v.series[s].agent}" } }
+
+/// The same for the picture in a place, and that its file says nothing where it stands beside one with contrast.
+fn Viewer.told(v: Viewer, k: u64, s: u64, p: Pic) -> str {
+    if p.agent() != "" { return "Contrast: ${p.agent()}" }
+    // Of a kind that is taken both ways; water weighted pictures and the like come without.
+    if v.series[s].contrast || v.series[s].rank > 1 { return "" }
+    for q in 0..v.panes.len() { if q != k && v.panes[q].stack is .Some(i) { if v.series[i].contrast { return "Contrast: not stated" } } }
+    ""
+}
+
+/// Work out who is who among the series that are open.
+fn Viewer.meet(mut v: Viewer) {
+    v.people = people_of(v.series)
+    v.names = []
+    for i in 0..v.series.len() { v.names.push(called(v.series, v.people, i)) }
+}
+
+/// Whose pictures a series holds, see `called`, and what stays open about it. With names hidden the patients are counted.
+fn Viewer.whose(v: Viewer, s: u64) -> str {
+    if s >= v.names.len() { return "" }
+    let c = v.names[s]
+    let name = c.name.clone()
+    if v.hide {
+        name = ""
+        if v.people.len() > 1 { for i in 0..v.people.len() { if v.series[v.people[i]].key == v.series[s].key { name = "Patient ${i + 1}" } } }
+    }
+    joined([name, c.mark.clone()], ", ")
+}
+
+/// Said once, at the list: what the marks behind the names mean.
+fn Viewer.doubt(v: Viewer) -> str {
+    let open = false
+    let twins = false
+    for c in v.names {
+        if c.mark == "same patient?" { open = true }
+        if c.mark == "twin?" { twins = true }
+    }
+    if open { "Same patient or another? The files do not tell." } else if twins { "One baby or twins? Name, ID and birth date are the same, and the files do not tell more." } else { "" }
+}
+
+fn Viewer.cutting(v: Viewer) -> bool { v.panes[v.active].axis.is_some() }
+
+/// The slice (or depth in tenths of a mm) that new marks belong to.
+fn Viewer.here(v: Viewer, k: u64) -> i64 {
+    if v.panes[k].axis is .Some(a) { return whole(v.depth(a) * 10.0).to_i64() }
+    v.panes[k].shown.to_i64()
+}
+
+/// Depth of the crossing point along a cut's own direction, in mm.
+fn Viewer.depth(v: Viewer, axis: u64) -> f64 { bloodicom.dot(v.point ?? [0.0, 0.0, 0.0], axes(axis).2) }
+
+fn Viewer.marks(v: Viewer, k: u64) -> Vec<Mark> {
+    if v.panes[k].axis is .Some(a) { return v.cut_notes[a].clone() }
+    if v.panes[k].stack is .Some(s) { return v.notes[s].clone() }
+    []
+}
+
+fn Viewer.set_marks(mut v: Viewer, k: u64, move m: Vec<Mark>) {
+    if v.panes[k].axis is .Some(a) {
+        v.cut_notes[a] = m
+    } else if v.panes[k].stack is .Some(s) {
+        v.notes[s] = m
+    }
+}
+
+fn Viewer.voi(v: Viewer, k: u64) -> bloodicom.Voi { if v.panes[k].axis.is_some() { v.cut_voi } else { v.panes[k].voi ?? bloodicom.Voi {} } }
+
+fn Viewer.set_voi(mut v: Viewer, k: u64, w: bloodicom.Voi) {
+    if v.panes[k].axis.is_some() {
+        v.cut_voi = w
+    } else {
+        v.panes[k].voi = .Some(w)
+        v.panes[k].own = false
+    }
+    v.keep_look(k)
+}
+
+fn Viewer.keep_look(mut v: Viewer, k: u64) {
+    if v.panes[k].axis.is_some() {
+        v.looks[v.solid] = .Some(Look { voi: .Some(v.cut_voi), inv: v.cut_inv })
+        return
+    }
+    if v.panes[k].stack is .Some(s) { v.looks[s] = .Some(Look { voi: if v.panes[k].own { .None } else { v.panes[k].voi }, inv: v.panes[k].inv }) }
+}
+
+/// Patient point of a cut's picture point (mm from the block's middle).
+fn Viewer.in_body(v: Viewer, axis: u64, u: f64, w: f64) -> [f64; 3] {
+    let .Some(g) = v.grid else { return [0.0, 0.0, 0.0] }
+    let (r, d, n) = axes(axis)
+    let c = g.center()
+    add(add(add(c, r, u), d, w), n, v.depth(axis) - bloodicom.dot(c, n))
+}
+
+// ---- Telling the window ----
+
+/// The order goes out at the end of the call, once for each place, see `Viewer.repaint`.
+fn Viewer.paint(mut v: Viewer, k: u64) { v.panes[k].due = true }
+
+fn Viewer.paint_all(mut v: Viewer) { for k in 0..v.panes.len() { v.paint(k) } }
+
+fn Viewer.say(mut v: Viewer, t: str, bad: bool) {
+    v.out.list()
+    v.out.str("say")
+    if t == "" { v.out.none() } else { v.out.str(t) }
+    v.out.yes(bad)
+    v.out.end()
+}
+
+fn Viewer.one(mut v: Viewer, name: str, t: str) {
+    v.out.list()
+    v.out.str(name)
+    v.out.str(t)
+    v.out.end()
+}
+
+/// A line that lies over the pictures for a while, or (`stays`) until it is pressed.
+fn Viewer.flash(mut v: Viewer, t: str, stays: bool) {
+    v.out.list()
+    v.out.str("flash")
+    if t == "" { v.out.none() } else { v.out.str(t) }
+    v.out.yes(stays)
+    v.out.end()
+    if t == "" { v.missed = (0.0, "") }
+}
+
+/// What was said about the scale of one film must not stand beside another.
+fn Viewer.untell(mut v: Viewer) {
+    if v.told_of is .Some(f) {
+        if !v.cutting() && f == v.film(v.active) { return }
+        v.told_of = .None
+        v.one("told", "")
+    }
+}
+
+fn Viewer.changed(mut v: Viewer, k: u64) {
+    if k != v.active { return }
+    v.buttons()
+    v.details()
+    v.untell()
+    v.marked()
+    if v.panes[k].stack is .Some(s) {
+        v.out.list()
+        v.out.str("tell")
+        v.out.str("change")
+        v.out.map()
+        v.out.key("stack")
+        v.out.int(s)
+        v.out.key("index")
+        v.out.int(v.panes[k].shown)
+        v.out.done()
+        v.out.end()
+    }
+}
+
+fn Viewer.details(mut v: Viewer) {
+    if !v.side { return }
+    let .Some(p) = v.panes[v.active].pic else {
+        v.no_details()
+        return
+    }
+    v.out.list()
+    v.out.str("details")
+    p.details(v.hide, !v.cutting() && v.known_at(v.active) > 0.0, mut v.out)
+    v.out.end()
+}
+
+/// The side panel must not go on talking about a picture that is gone.
+fn Viewer.no_details(mut v: Viewer) {
+    v.out.list()
+    v.out.str("details")
+    v.out.none()
+    v.out.end()
+}
+
+fn Viewer.marked(mut v: Viewer) {
+    let now: Option<u64> = if v.cutting() { .Some(v.solid) } else { v.stack(v.active) }
+    v.out.list()
+    v.out.str("mark")
+    if now is .Some(s) { v.out.int(s) } else { v.out.none() }
+    v.out.list()
+    for p in v.panes { if p.stack is .Some(s) { v.out.int(s) } }
+    v.out.end()
+    v.out.end()
+}
+
+fn Viewer.buttons(mut v: Viewer) {
+    let k = v.active
+    let cut = v.cutting()
+    let some = v.stack(k)
+    let many = false
+    let solid = cut
+    if some is .Some(s) {
+        many = v.series[s].count > 1
+        if v.series[s].solid { solid = true }
+    }
+    let linked = false
+    for a in 0..v.panes.len() { for b in 0..a { if v.together(a, b) { linked = true } } }
+    let n = v.series.len()
+    let o = Out.new()
+    o.list()
+    o.str("bar")
+    o.list()
+    o.str(tool_name(v.tool))
+    if v.link { o.str("link") }
+    if if cut { v.cut_inv } else { v.panes[k].inv } { o.str("invert") }
+    if v.panes[k].flip { o.str("flip") }
+    if v.playing { o.str("play") }
+    if v.marks_on { o.str("marks") }
+    if v.slab > 0 { o.str("thick") }
+    if v.menu is .Some(.Presets) { o.str("presets") }
+    o.end()
+    o.list()
+    if !many && !cut { o.str("scroll") }
+    if !cut && !linked { o.str("cross") }
+    if !linked { o.str("link") }
+    if pair(v.series, some).is_none() { o.str("contrast") }
+    if !many || cut { o.str("play") }
+    if !cut { o.str("thick") }
+    if cut || !(v.panes[k].pic is .Some(p) && p.overlays > 0) { o.str("marks") }
+    if cut { o.str("save") }
+    o.end()
+    // A damaged slice of a series keeps the tools, a damaged film has nothing to use them on.
+    o.yes(!cut && v.panes[k].pic.is_none() && (v.panes[k].broken == "" || !many))
+    o.list()
+    if n > 1 || many || solid {
+        o.str("1")
+        if n > 1 || many { o.str("2") }
+        if n > 2 { o.str("4") }
+        if n > 4 { o.str("6") }
+        if solid { o.str("planes") }
+    }
+    o.end()
+    o.str(if cut { "planes" } else { "${v.panes.len()}" })
+    o.end()
+    if o.text.view_of().eq(v.bar.view_of()) { return }
+    v.bar = o.text.clone()
+    v.out.raw(o.text)
+}
+
+/// The strip of series.
+fn Viewer.list(mut v: Viewer) {
+    v.out.list()
+    v.out.str("list")
+    v.out.list()
+    if v.series.len() > 1 {
+        for i in 0..v.series.len() {
+            v.out.list()
+            v.out.int(v.series[i].src)
+            v.out.str(v.title(i))
+            let plane = v.series[i].plane_name()
+            if plane == "" { plane = v.series[i].modality.clone() }
+            v.out.str(joined([if v.people.len() > 1 { v.whose(i) } else { "" }, plane, if v.series[i].count > 1 { "${v.series[i].count} slices" } else { "" }, v.agent(i)], " · "))
+            v.out.end()
+        }
+    }
+    v.out.end()
+    v.out.str(v.doubt())
+    v.out.end()
+}
+
+/// Lines and texts over a place: crossing point, where the chosen slice passes, measurements.
+fn Viewer.lines(mut v: Viewer, k: u64) {
+    let s = std.bytes.Bytes.new()
+    let dpr = v.panes[k].dpr
+    let w = v.panes[k].w / dpr
+    let h = v.panes[k].h / dpr
+    let cross: Option<(f64, f64)> = .None
+    let gap: f64 = 12.0
+    if v.panes[k].axis is .Some(a) {
+        let (r, d, _) = axes(a)
+        if v.grid is .Some(g) {
+            let e = add(v.point ?? [0.0, 0.0, 0.0], g.center(), -1.0)
+            cross = .Some(v.panes[k].to_screen(v.grid, bloodicom.dot(e, r), bloodicom.dot(e, d)))
+            gap = 14.0
+        }
+    } else if v.panes[k].stack is .Some(i) {
+        if v.panes[k].pic is .Some(p) && v.series[i].placed {
+            let q = v.active
+            if q != k && v.panes[q].pic.is_some() && v.together(k, q) {
+                let j = v.panes[q].stack ?? 0
+                let a = v.series[i]
+                let b = v.series[j]
+                if level(a, b) < 0.9 {
+                    // Where the slice of the chosen place passes through this one.
+                    let n = b.normal
+                    let c = bloodicom.dot(add(a.body(v.panes[k].index, 0.0, 0.0), b.slices[v.panes[q].index].plane.at, -1.0), n)
+                    let x = bloodicom.dot(a.plane.right, n) * a.col
+                    let y = bloodicom.dot(a.plane.down, n) * a.row
+                    let pw = p.w.to_f64()
+                    let ph = p.h.to_f64()
+                    let e = if std.f64.abs(x) > std.f64.abs(y) { (0.0 - c / x, 0.0f64, 0.0 - (c + y * ph) / x, ph) } else { (0.0f64, 0.0 - c / y, pw, 0.0 - (c + x * pw) / y) }
+                    let f = v.panes[k].to_screen(v.grid, e.0, e.1)
+                    let t = v.panes[k].to_screen(v.grid, e.2, e.3)
+                    segment(" class=\"ref\"", f, t, dpr, mut s)
+                }
+            }
+            if v.tool is .Cross && v.space == v.series[i].space {
+                if v.point is .Some(at) {
+                    let (x, y) = v.series[i].onto(v.panes[k].index, at)
+                    cross = .Some(v.panes[k].to_screen(v.grid, x, y))
+                }
+            }
+        }
+    }
+    if cross is .Some(c) {
+        let x = fixed(c.0 / dpr, 2)
+        let y = c.1 / dpr
+        s.push_str("<path class=\"axis\" d=\"M$x 0V${fixed(y - gap, 2)}M$x ${fixed(y + gap, 2)}V${fixed(h, 2)}M0 ${fixed(y, 2)}H${fixed(c.0 / dpr - gap, 2)}M${fixed(c.0 / dpr + gap, 2)} ${fixed(y, 2)}H${fixed(w, 2)}\"/>")
+    }
+    let here = v.here(k)
+    if v.panes[k].pic.is_none() { here = -1 }
+    for m in v.marks(k) {
+        if m.at != here { continue }
+        let low = (0.0f64, 0.0f64)
+        for i in 0..m.n {
+            let a = v.panes[k].to_screen(v.grid, m.p[i].0, m.p[i].1)
+            if i > 0 { segment("", v.panes[k].to_screen(v.grid, m.p[i - 1].0, m.p[i - 1].1), a, dpr, mut s) }
+            if i == 0 || (m.n == 3 && i == 1) || (m.n == 2 && a.1 > low.1) { low = a }
+        }
+        for i in 0..m.n {
+            let a = v.panes[k].to_screen(v.grid, m.p[i].0, m.p[i].1)
+            s.push_str("<circle cx=\"${fixed(a.0 / dpr, 2)}\" cy=\"${fixed(a.1 / dpr, 2)}\" r=\"5\"/>")
+        }
+        let t = v.panes[k].reading(m, v.known_at(k))
+        v.keep_film(k)
+        let x = std.num.min(std.num.max(low.0 / dpr + 10.0, 6.0), std.num.max(w - t.len().to_f64() * 8.5, 6.0))
+        s.push_str("<text x=\"${fixed(x, 2)}\" y=\"${fixed(std.num.min(low.1 / dpr + 22.0, h - 8.0), 2)}\">$t</text>")
+    }
+    let text = s.to_str() catch { _ => "" }
+    let size = "0 0 ${fixed(w, 2)} ${fixed(h, 2)}"
+    let all = "$size$text"
+    if all == v.panes[k].drawn { return }
+    v.panes[k].drawn = all
+    v.out.list()
+    v.out.str("svg")
+    v.out.int(k)
+    v.out.str(size)
+    v.out.str(text)
+    v.out.end()
+}
+
+priv fn segment(kind: str, a: (f64, f64), b: (f64, f64), dpr: f64, mut s: std.bytes.Bytes) {
+    s.push_str("<line$kind x1=\"${fixed(a.0 / dpr, 2)}\" y1=\"${fixed(a.1 / dpr, 2)}\" x2=\"${fixed(b.0 / dpr, 2)}\" y2=\"${fixed(b.1 / dpr, 2)}\"/>")
+}
+
+/// Is place `k` high enough for the words `top` above and those on brightness and zoom below? The sizes are those of viewer.css.
+fn Viewer.fits(v: Viewer, k: u64, top: Vec<str>, slider: bool) -> bool {
+    let wide = v.panes[k].w / v.panes[k].dpr
+    let grid = v.panes.len() > 1
+    let room = std.num.max((if grid { wide } else { wide * 0.6 }) - 26.0, 40.0)
+    let rows = 0.0
+    for t in top { if t.len() > 0 { rows += std.f64.ceil(t.len().to_f64() * 6.6 / room) } }
+    let edges: f64 = (if grid { 27.0f64 } else { 14.0 }) + (if slider { 56.0f64 } else { 12.0 })
+    edges + (rows + 2.0) * 18.0 <= v.panes[k].h / v.panes[k].dpr
+}
+
+/// The words in the corners of a place, and its slider.
+fn Viewer.words(mut v: Viewer, k: u64) {
+    let o = Out.new()
+    o.list()
+    o.str("hud")
+    o.int(k)
+    let cut = v.panes[k].axis
+    let grid = v.panes.len() > 1 && cut.is_none()
+    let many = cut.is_some()
+    let ct = false
+    let i: Option<u64> = if cut.is_some() { .Some(v.solid) } else { v.stack(k) }
+    if i is .Some(s) {
+        many = many || v.series[s].count > 1
+        ct = if cut.is_some() { v.series[s].hu } else { v.panes[k].pic is .Some(p) && p.hu }
+    }
+    if v.panes[k].pic is .Some(p) {
+        let s = i ?? 0
+        let who = v.whose(s)
+        let several = v.people.len() > 1
+        let tl: Vec<str> = []
+        if cut is .Some(a) {
+            tl.push(axis_name(a))
+            // One of the planes says whose they are and from when; with several patients open, each says whose, and when that is all there is
+            // to tell them apart by.
+            let alike = v.names[s].alike
+            if several || a == 0 { tl.push(who) }
+            if alike { tl.push(p.when(v.series[s])) } else if a == 0 { tl.push(p.date()) }
+            // A slab shows what lies in other slices.
+            if v.slab > 0 { tl.push(slab_of(v.slab).0.clone()) }
+        } else if grid {
+            tl.push(p.title(v.series[s], v.hide))
+            // The first picture says from when they all are, unless each does, and with one patient whose.
+            let first = k
+            for q in 0..k { if v.panes[k - 1 - q].pic.is_some() { first = k - 1 - q } }
+            if several { tl.push(who.clone()) }
+            if k == first { tl.push(joined([if several { "" } else { who.clone() }, if !v.series[s].daily { p.date() } else { "" }], ", ")) }
+            tl.push(v.told(k, s, p))
+            if v.panes[k].off { tl.push("Outside this series") }
+            if v.link && k != v.active && v.series[s].placed && !v.together(k, v.active) {
+                if v.stack(v.active) is .Some(a) { if v.series[a].placed { tl.push("Not linked: no shared position") } }
+            }
+        } else {
+            let named = v.series.len() > 1 || v.series[s].count > 1
+            tl.push(who)
+            if !named || !v.series[s].daily { tl.push(p.date()) }
+            if named {
+                tl.push(p.title(v.series[s], v.hide))
+                if p.agent() != "" { tl.push("Contrast: ${p.agent()}") }
+            }
+        }
+        // A mirrored film looks like a normal one, so say it.
+        if v.panes[k].flip { tl.push("MIRRORED") }
+        if cut.is_none() && v.series[s].gaps { tl.push("Slices are missing or unevenly spaced") }
+        // Until somebody chooses another brightness.
+        let now = v.voi(k)
+        if cut.is_none() && p.unfit && now.table == p.first.table && now.center == p.first.center && now.width == p.first.width { tl.push("Not the file's own brightness") }
+        if v.series[s].unsure { tl.push("May mix phases or scans: the files do not tell them apart") }
+        let w = v.voi(k)
+        let full = if cut.is_some() { if v.grid is .Some(g) { 1.0 / g.col } else { 1.0 } } else { 1.0 }
+        let light = if w.table > 0 { "Table" } else { "C ${read(w.center)}  W ${read(w.width)}" }
+        // In a very small plane the corners would lie over each other: keep the name and the depth.
+        let tiny = cut.is_some() && (v.panes[k].w / v.panes[k].dpr < 190.0 || v.panes[k].h / v.panes[k].dpr < 130.0) || !v.fits(k, tl, many)
+        let bl = if tiny { "" } else { "$light\n${fixed(v.panes[k].zoom(v.grid) * 100.0 / full, 0)}%" }
+        let br: Vec<str> = []
+        if v.panes[k].real is .Some(x) && v.stamp(k) == v.panes[k].read_at { br.push(if ct { "${read(x)} HU" } else { read(x) }) }
+        // Which side of the patient is up and to the right, as turned and mirrored now.
+        let r = p.right.clone()
+        let d = p.down.clone()
+        if cut is .Some(a) {
+            let e = axes(a)
+            r = bloodicom.sides(e.0)
+            d = bloodicom.sides(e.1)
+            br.push("${read(v.depth(a))} mm")
+        } else if many {
+            br.push("${v.panes[k].shown + 1} / ${v.series[s].count}")
+        }
+        if v.panes[k].flip { r = bloodicom.across(r) }
+        for _ in 0..v.panes[k].rot {
+            let t = bloodicom.across(d)
+            d = r
+            r = t
+        }
+        o.list()
+        o.str(joined(tl, "\n"))
+        o.str(bl)
+        o.str(joined(br, "\n"))
+        o.str(bloodicom.across(d))
+        o.str(r)
+        o.end()
+        if cut is .Some(a) {
+            let n = axes(a).2
+            if v.grid is .Some(g) {
+                let c = bloodicom.dot(g.center(), n)
+                let half = reach(g, n) / 2.0
+                o.list()
+                o.num(c - half)
+                o.num(c + half)
+                o.int(0)
+                o.num(v.depth(a))
+                o.end()
+            } else { o.none() }
+        } else if many {
+            o.list()
+            o.int(0)
+            o.int(v.series[s].count - 1)
+            o.int(1)
+            o.int(v.panes[k].index)
+            o.end()
+        } else { o.none() }
+    } else {
+        o.list()
+        let bad = v.panes[k].broken != "" && i.is_some()
+        many = many && bad
+        o.str(if bad { v.panes[k].broken.clone() } else if v.series.len() > 0 && i.is_none() { "Choose a series for this place." } else { "" })
+        o.str("")
+        o.str(if many { "${v.panes[k].index + 1} / ${v.series[i ?? 0].count}" } else { "" })
+        o.str("")
+        o.str("")
+        o.end()
+        if many {
+            o.list()
+            o.int(0)
+            o.int(v.series[i ?? 0].count - 1)
+            o.int(1)
+            o.int(v.panes[k].index)
+            o.end()
+        } else { o.none() }
+    }
+    o.yes(many)
+    o.yes(grid && v.panes[k].h / v.panes[k].dpr < 250.0)
+    o.end()
+    // Numbers in the side list differ without the text differing, so only texts without any are held back.
+    if o.floats.len() == 0 && o.text.view_of().eq(v.panes[k].hud.view_of()) { return }
+    v.panes[k].hud = o.text.clone()
+    v.out.join(o)
+}
+
+// ---- Which place, which slice ----
+
+fn Viewer.focus(mut v: Viewer, k: u64, force: bool) {
+    if k >= v.panes.len() || (v.active == k && !force) { return }
+    // A menu speaks of the place it was opened in.
+    v.close_menu()
+    v.active = k
+    v.out.order_at("on", k)
+    v.marked()
+    v.buttons()
+    v.details()
+    v.untell()
+    for q in 0..v.panes.len() {
+        if v.panes[q].axis.is_none() && v.panes[q].pic.is_some() {
+            v.lines(q)
+            v.words(q)
+        }
+    }
+}
+
+fn Viewer.layout(mut v: Viewer, n: u64) {
+    while v.panes.len() > n { let _ = v.panes.pop() catch { _ => break } }
+    while v.panes.len() < n { v.panes.push(Pane {}) }
+    v.out.order_at("grid", n)
+    v.active = n
+    v.focus(0, true)
+}
+
+fn Viewer.ask(mut v: Viewer, k: u64) {
+    let .Some(s) = v.panes[k].stack else { return }
+    v.ticket += 1
+    v.panes[k].ticket = v.ticket
+    v.panes[k].asked = v.panes[k].index
+    v.out.list()
+    v.out.str("show")
+    v.out.int(k)
+    v.out.int(v.ticket)
+    v.out.int(v.series[s].src)
+    v.out.int(v.panes[k].index)
+    v.out.end()
+}
+
+/// Put slice `i` of a series into a place.
+fn Viewer.open(mut v: Viewer, k: u64, s: u64, i: u64) {
+    if v.panes[k].stack != .Some(s) {
+        v.panes[k].stack = .Some(s)
+        v.panes[k].voi = .None
+        v.panes[k].inv = false
+        if v.looks[s] is .Some(l) {
+            v.panes[k].voi = l.voi
+            v.panes[k].inv = l.inv
+        }
+        v.panes[k].own = false
+        // The old series' picture must not be drawn, measured or saved as one of the new series.
+        v.panes[k].pic = .None
+        v.panes[k].broken = ""
+        v.panes[k].real = .None
+        v.panes[k].reset()
+        v.paint(k)
+        v.words(k)
+    }
+    v.panes[k].axis = .None
+    v.panes[k].index = std.num.min(i, v.series[s].count - 1)
+    v.ask(k)
+}
+
+/// Go to a slice of the series that is there. Only the newest wish counts while one is on its way.
+fn Viewer.go(mut v: Viewer, k: u64, i: i64) {
+    let .Some(s) = v.panes[k].stack else { return }
+    let n = std.num.clamp(i, 0, v.series[s].count.to_i64() - 1).to_u64()
+    if n == v.panes[k].index { return }
+    v.panes[k].index = n
+    if v.panes[k].ticket == 0 { v.ask(k) }
+}
+
+fn Viewer.seek(mut v: Viewer, k: u64, i: i64) {
+    v.go(k, i)
+    v.panes[k].off = false
+    v.follow(k, false)
+}
+
+/// The nearest point that still lies in the block's outer box.
+fn Viewer.inside(v: Viewer, p: [f64; 3]) -> [f64; 3] {
+    let .Some(g) = v.grid else { return p }
+    let c = g.center()
+    let q = p
+    for k in 0..3u64 {
+        let e = [0.0f64, 0.0, 0.0]
+        e[k] = 1.0
+        let half = reach(g, e) / 2.0
+        q[k] = std.num.clamp(p[k], c[k] - half, c[k] + half)
+    }
+    q
+}
+
+fn Viewer.along(mut v: Viewer, axis: u64, mm: f64) {
+    let n = axes(axis).2
+    let p = v.point ?? [0.0, 0.0, 0.0]
+    v.point = .Some(v.inside(add(p, n, mm - bloodicom.dot(p, n))))
+    v.paint_all()
+}
+
+fn Viewer.step(mut v: Viewer, k: u64, n: i64) {
+    if v.panes[k].axis is .Some(a) {
+        let .Some(g) = v.grid else { return }
+        let mm = std.num.max(std.num.min(g.step, 5.0), std.num.min(g.row, 5.0))
+        v.along(a, v.depth(a) + n.to_f64() * mm)
+        return
+    }
+    v.seek(k, v.panes[k].index.to_i64() + n)
+}
+
+fn Viewer.not_shown(mut v: Viewer, k: u64, why: str) {
+    // The last slice must not stay on show under this one's number.
+    v.panes[k].pic = .None
+    v.panes[k].shown = v.panes[k].asked
+    v.panes[k].broken = why.clone()
+    v.panes[k].real = .None
+    let alone = v.panes.len() == 1 && v.panes[k].stack is .Some(s) && v.series[s].count == 1
+    v.say(if alone { why } else { "" }, true)
+    v.paint(k)
+    if v.panes[k].index != v.panes[k].asked {
+        v.ask(k)
+        return
+    }
+    v.panes[k].ticket = 0
+    v.changed(k)
+    v.settled()
+}
+
+/// Does the picture that has come offer other brightness settings than the open menu?
+fn Viewer.offers_others(v: Viewer) -> bool {
+    let now = v.presets()
+    if now.len() != v.offered.len() { return true }
+    for i in 0..now.len() {
+        let a = now[i].1
+        let b = v.offered[i].1
+        if now[i].0 != v.offered[i].0 || a.center != b.center || a.width != b.width || a.kind != b.kind || a.table != b.table { return true }
+    }
+    false
+}
+
+/// A slice has come, see `picture_from`.
+fn Viewer.shown(mut v: Viewer, k: u64, ticket: u64, nums: [f64], rest: [u8]) {
+    if k >= v.panes.len() || v.panes[k].ticket != ticket || nums.len() < 15 { return }
+    let i = nums[2].to_u64()
+    let .Some(got) = picture_from(nums, rest) else {
+        v.not_shown(k, "The picture could not be read.")
+        return
+    }
+    // Films that lie nowhere in the body are pictures of their own, each with its own brightness until the user sets one.
+    // Slices of one body share the first one's, so that they can be compared.
+    let s = v.panes[k].stack ?? 0
+    let alone = s < v.series.len() && !v.series[s].placed
+    let first = got.first
+    if v.panes[k].voi.is_none() {
+        v.panes[k].own = alone || got.windows.len() == 0
+        v.panes[k].voi = .Some(first)
+    } else if v.panes[k].own && (alone || got.t[13] != "CT") {
+        v.panes[k].voi = .Some(first)
+    }
+    // A film without the table that was chosen on the one before starts with its own brightness.
+    if v.panes[k].voi is .Some(w) {
+        let has = w.table == 0
+        for x in got.windows { if x.table == w.table { has = true } }
+        if !has {
+            v.panes[k].voi = .Some(first)
+            v.panes[k].own = true
+        }
+    }
+    v.panes[k].real = .None
+    v.panes[k].pic = .Some(got)
+    v.panes[k].broken = ""
+    v.panes[k].shown = i
+    if k == v.active && v.menu == .Some(.Presets) && v.offers_others() { v.close_menu() }
+    v.say("", false)
+    v.paint(k)
+    if v.panes[k].index != i {
+        v.ask(k)
+        return
+    }
+    v.panes[k].ticket = 0
+    v.changed(k)
+    v.settled()
+}
+
+/// Numbers: place, ticket, slice, frame, ten as in `Pic.new`, then `facts`. Bytes: name and texts.
+priv fn picture_from(nums: [f64], rest: [u8]) -> Option<Pic> {
+    if nums.len() < 15 { return .None }
+    let (name, texts) = unpack(rest)
+    while texts.len() < PICTURE_TEXTS { texts.push("") }
+    Pic.new(nums[14..nums.len()], nums[3].to_u64(), nums[4..14], name, texts)
+}
+
+/// Name and texts as the window packs them: name 0x1E text 0x1F text ...
+priv fn unpack(d: [u8]) -> (str, Vec<str>) {
+    let a: u64 = 0
+    while a < d.len() && d[a] != 0x1E { a += 1 }
+    let name = std.text.from_utf8_slice(d[0..a]) catch { _ => "" }
+    let texts = std.text.from_utf8_slice(d[std.num.min(a + 1, d.len())..d.len()]) catch { _ => "" }
+    (name, texts.split("\u{1f}"))
+}
+
+/// All slices asked for are there: finish what waited for them.
+fn Viewer.settled(mut v: Viewer) {
+    for p in v.panes { if p.ticket != 0 { return } }
+    let what = std.mem.replace(mut v.after, After.Nothing)
+    match what {
+        .Nothing => {},
+        .Laid { k } => {
+            v.focus(k, false)
+            let many = false
+            if v.stack(k) is .Some(s) {
+                many = v.series[s].count > 1
+                if v.series[s].placed { v.follow(k, false) }
+            }
+            v.settle()
+            if (v.tool is .Cross && v.panes.len() == 1) || (v.tool is .Light && many) { v.tool = .Scroll }
+            v.marked()
+            v.buttons()
+            v.details()
+        },
+        .Picked { k } => {
+            if v.panes.len() > 1 && v.link {
+                for q in 0..v.panes.len() {
+                    if q == k || v.panes[q].pic.is_none() || !v.together(k, q) { continue }
+                    if v.point is .Some(p) { if v.stack(k) is .Some(s) { v.panes[k].off = v.series[s].nearest(p).1 } }
+                    if v.fitted { v.settle() } else { v.like(k, q) }
+                    break
+                }
+            }
+            if v.point.is_none() { v.follow(k, false) }
+            v.marked()
+            v.buttons()
+            for q in 0..v.panes.len() {
+                if v.panes[q].pic.is_some() {
+                    v.lines(q)
+                    v.words(q)
+                }
+            }
+        },
+    }
+}
+
+// ---- Several places on the same spot ----
+
+/// Go to the slice nearest to a point of the body.
+fn Viewer.to_point(mut v: Viewer, k: u64, p: [f64; 3]) {
+    let .Some(s) = v.panes[k].stack else { return }
+    let (i, off) = v.series[s].nearest(p)
+    v.panes[k].off = off
+    if i != v.panes[k].index {
+        v.go(k, i.to_i64())
+        return
+    }
+    v.lines(k)
+    v.words(k)
+}
+
+/// Show the same part of the body in place `k` at the same size as in place `q`.
+fn Viewer.like(mut v: Viewer, k: u64, q: u64) {
+    if !v.together(k, q) { return }
+    let (.Some(a), .Some(b)) = (v.panes[k].stack, v.panes[q].stack) else { return }
+    if level(v.series[a], v.series[b]) < 0.9 { return }
+    let .Some(i) = v.panes[k].pic else { return }
+    let .Some(j) = v.panes[q].pic else { return }
+    let z = v.panes[q].zoom(v.grid) / j.unit() * i.unit()
+    let m = v.panes[q].to_pic(v.grid, v.panes[q].w / 2.0, v.panes[q].h / 2.0)
+    let (x, y) = v.series[a].onto(v.panes[k].index, v.series[b].body(v.panes[q].index, m.0, m.1))
+    v.panes[k].z = z
+    v.panes[k].x = 0.0
+    v.panes[k].y = 0.0
+    let s = v.panes[k].to_screen(v.grid, x, y)
+    v.panes[k].x = v.panes[k].w / 2.0 - s.0
+    v.panes[k].y = v.panes[k].h / 2.0 - s.1
+    v.paint(k)
+}
+
+/// After place `k` moved, take the linked ones along: to its slice, or (`view`) to its zoom and shift.
+fn Viewer.follow(mut v: Viewer, k: u64, view: bool) {
+    if v.panes[k].axis.is_some() { return }
+    let .Some(s) = v.panes[k].stack else { return }
+    if !v.series[s].placed { return }
+    if !view {
+        let i = v.panes[k].index
+        let at = v.series[s].slices[i].plane.at
+        let n = v.series[s].normal
+        let old: Option<[f64; 3]> = if v.space == v.series[s].space { v.point } else { .None }
+        let p = at
+        if old is .Some(o) {
+            p = add(o, n, bloodicom.dot(add(at, o, -1.0), n))
+        } else if v.panes[k].pic is .Some(c) { p = v.series[s].body(i, c.w.to_f64() / 2.0, c.h.to_f64() / 2.0) }
+        v.point = .Some(p)
+        v.space = v.series[s].space.clone()
+    }
+    if !v.link { return }
+    let p = v.point ?? [0.0, 0.0, 0.0]
+    for q in 0..v.panes.len() {
+        if q == k || !v.together(k, q) { continue }
+        if view { v.like(q, k) } else { v.to_point(q, p) }
+    }
+}
+
+fn Viewer.shifted(mut v: Viewer, k: u64) {
+    v.fitted = false
+    v.follow(k, true)
+}
+
+/// Linked again, all places go to the slice of the chosen one at once, not at the next step.
+fn Viewer.relink(mut v: Viewer, on: bool) {
+    let new = on && !v.link
+    v.link = on
+    v.settle()
+    if new && v.panes[v.active].pic.is_some() { v.follow(v.active, false) }
+}
+
+/// Bring every linked place to the size and spot of the chosen one.
+fn Viewer.settle(mut v: Viewer) {
+    if v.cutting() || v.panes[v.active].pic.is_none() || v.panes.len() < 2 { return }
+    if v.fitted {
+        for k in 0..v.panes.len() {
+            if k != v.active && !(v.link && v.together(k, v.active)) { continue }
+            v.panes[k].z = 0.0
+            v.panes[k].x = 0.0
+            v.panes[k].y = 0.0
+        }
+    }
+    if v.link { v.follow(v.active, true) }
+}
+
+/// Lay out 1, 2, 4 or 6 series side by side, or one in three planes.
+fn Viewer.arrange(mut v: Viewer, n0: u64, lead: Option<u64>, given: Option<Vec<u64>>) {
+    if v.looks.len() == 0 { return }
+    let n = n0
+    v.stop()
+    v.close_menu()
+    if n != PLANES { v.no_block() }
+    let was = v.cutting()
+    let now: Option<u64> = if was { .Some(v.solid) } else { v.stack(v.active) }
+    let id = lead ?? (now ?? 0)
+    if n == PLANES {
+        if v.series[id].solid {
+            v.solid_on(id)
+            return
+        }
+        n = 1
+    }
+    let list: Vec<u64> = []
+    if given is .Some(g) {
+        list = g.clone()
+    } else if n == 1 {
+        list = [id]
+    } else if !was && v.panes.len() == n && lead.is_none() {
+        for p in v.panes { if p.stack is .Some(s) { list.push(s) } }
+    } else {
+        list = beside(v.series, n, id, false)
+    }
+    if n == 2 && list.len() == 1 { list.push(id) }
+    // A series that changes its place stays on the film that was on show, the chosen place's first.
+    let seen: Vec<(u64, u64)> = []
+    if !was {
+        if v.stack(v.active) is .Some(s) { seen.push((s, v.panes[v.active].index)) }
+        for p in v.panes { if p.stack is .Some(s) { seen.push((s, p.index)) } }
+    }
+    v.solid_off()
+    v.fitted = true
+    v.layout(n)
+    let k: u64 = 0
+    for i in 0..n {
+        if i >= list.len() {
+            v.panes[i].stack = .None
+            v.panes[i].pic = .None
+            v.panes[i].broken = ""
+            v.panes[i].ticket = 0
+            v.paint(i)
+            continue
+        }
+        let s = list[i]
+        if s == id && (i == 0 || list[k] != id) { k = i }
+        let at = v.start(s)
+        for q in 0..seen.len() { if seen[seen.len() - 1 - q].0 == s { at = seen[seen.len() - 1 - q].1 } }
+        if n > 1 && v.panes[i].stack == .Some(s) { at = v.panes[i].index }
+        v.panes[i].reset()
+        v.panes[i].off = false
+        v.open(i, s, at)
+    }
+    v.after = .Laid { k }
+}
+
+/// The slice to begin with: at the crossing point, in the middle, or the first.
+fn Viewer.start(v: Viewer, s: u64) -> u64 {
+    if v.point is .Some(p) { if v.series[s].placed && v.series[s].space != "" && v.series[s].space == v.space { return v.series[s].nearest(p).0 } }
+    if v.series[s].solid { v.series[s].count / 2 } else { 0 }
+}
+
+/// Put a series into the chosen place, at the same spot in the body.
+fn Viewer.pick(mut v: Viewer, s: u64) {
+    if s >= v.looks.len() { return }
+    let k = v.active
+    if v.cutting() {
+        if v.series[s].solid { v.solid_on(s) } else { v.arrange(1, .Some(s), .None) }
+        return
+    }
+    v.no_block()
+    if v.panes[k].stack == .Some(s) { return }
+    v.stop()
+    v.open(k, s, v.start(s))
+    v.after = .Picked { k }
+}
+
+/// One series cut in three directions around one point, which stays when the series changes.
+fn Viewer.solid_on(mut v: Viewer, s: u64) {
+    v.stop()
+    if v.building == .Some(s) { return }
+    if v.cutting() && v.solid == s {
+        v.no_block()
+        return
+    }
+    v.say("Building the three planes…", false)
+    v.building = .Some(s)
+    v.ticket += 1
+    v.built = v.ticket
+    v.out.list()
+    v.out.str("solid")
+    v.out.int(v.ticket)
+    v.out.int(v.series[s].src)
+    v.out.int(v.series[s].count / 2)
+    v.out.end()
+}
+
+/// Whatever is being built is not wanted any more.
+fn Viewer.no_block(mut v: Viewer) {
+    if v.building.is_none() { return }
+    v.building = .None
+    v.built = 0
+    v.say("", false)
+    if v.cutting() { v.paint_all() }
+}
+
+fn Viewer.solid_failed(mut v: Viewer, why: str) {
+    let .Some(s) = v.building else { return }
+    v.no_block()
+    v.flash(why, false)
+    if v.panes[v.active].pic.is_none() { v.arrange(1, .Some(s), .None) }
+}
+
+fn Viewer.solid_ready(mut v: Viewer, nums: [f64], rest: [u8]) {
+    let .Some(s) = v.building else { return }
+    if nums.len() < 11 || nums[1].to_u64() != v.built { return }
+    let .Some(pic) = picture_from(nums, rest) else {
+        v.solid_failed("The picture could not be read.")
+        return
+    }
+    let g = bloodicom.grid(v.series[s].slices) catch { e => {
+        v.solid_failed(e.message())
+        return
+    } }
+    v.building = .None
+    let was = v.cutting()
+    if !was {
+        let list: Vec<u64> = []
+        for p in v.panes { if p.stack is .Some(i) { list.push(i) } }
+        v.home = .Some(Home { list, n: v.panes.len(), id: s })
+    }
+    let c = g.center()
+    let size = g.size()
+    let inside = false
+    if v.point is .Some(p) {
+        let d = add(p, c, -1.0)
+        inside = v.space == v.series[s].space && std.f64.abs(bloodicom.dot(d, g.right)) <= size[0] / 2.0 + 1.0 && std.f64.abs(bloodicom.dot(d, g.down)) <= size[1] / 2.0 + 1.0 && std.f64.abs(bloodicom.dot(d, g.normal)) <= size[2] / 2.0 + 1.0
+    }
+    if !inside { v.point = .Some(c) }
+    v.built = 0
+    v.space = v.series[s].space.clone()
+    v.solid = s
+    let gaps = g.widest > g.step * 1.5
+    v.grid = .Some(g)
+    v.cut_voi = if pic.windows.len() > 0 && pic.windows[0].table == 0 { pic.windows[0] } else { pic.auto }
+    v.cut_inv = false
+    if v.looks[s] is .Some(l) {
+        v.cut_inv = l.inv
+        if l.voi is .Some(w) { if w.table == 0 { v.cut_voi = w } }
+    }
+    if !was {
+        v.slab = 0
+        v.layout(3)
+        v.tool = .Cross
+    }
+    for k in 0..3u64 {
+        v.cut_notes[k] = []
+        if !was {
+            v.panes[k].reset()
+            v.panes[k].axis = .Some(k)
+        }
+        v.panes[k].stack = .Some(s)
+        v.panes[k].ticket = 0
+        v.panes[k].pic = .Some(pic.clone())
+    }
+    v.say("", false)
+    v.marked()
+    v.buttons()
+    v.details()
+    v.paint_all()
+    if gaps { v.flash("Slices are missing or unevenly spaced here, so parts of these views are filled in between them.", false) }
+}
+
+fn Viewer.solid_off(mut v: Viewer) {
+    if !v.cutting() { return }
+    v.layout(1)
+    v.panes[0].axis = .None
+    v.panes[0].stack = .None
+    v.panes[0].pic = .None
+    v.tool = .Scroll
+}
+
+/// From the three planes back to what was there before.
+fn Viewer.back(mut v: Viewer) {
+    if v.home is .Some(h) {
+        if h.list.len() > 0 && h.n > 1 {
+            let list = h.list.clone()
+            let n = h.n
+            let lead = if list.contains(v.solid) { v.solid } else { list[0] }
+            v.arrange(n, .Some(lead), .Some(list))
+            return
+        }
+    }
+    v.arrange(1, .None, .None)
+}
+
+fn Viewer.stop(mut v: Viewer) {
+    if !v.playing { return }
+    v.playing = false
+    v.out.order_at("timer", 0)
+    v.buttons()
+}

@@ -1,0 +1,356 @@
+namespace bloodicom
+
+// Values as people read them: character sets (PS3.3 C.12.1.1.2), padding, numbers.
+
+/// What a run of bytes is written in.
+@derive(Copy, Eq)
+pub enum Script {
+    Western
+    Latin2
+    Latin3
+    Latin4
+    Cyrillic
+    Arabic
+    Greek
+    Hebrew
+    Turkish
+    Latin9
+    Thai
+    Utf8
+    /// One-byte katakana with two-byte Shift JIS.
+    ShiftJis
+    /// Two-byte Japanese in EUC form, JIS X 0208 and (after 0x8F) 0212.
+    Japanese
+    /// JIS X 0208 and 0212 as they stand between escapes, 7 bits. Never leaves `runs`.
+    Jis
+    Jis2
+    Korean
+    Chinese
+    ChineseWide
+}
+
+/// Text of one kind. Sets with a one-byte alphabet arrive as UTF-8. The four East Asian ones stay as they
+/// are, because their tables would add 40 KB: a browser and Node have them already.
+pub struct Run {
+    pub script: Script
+    pub body: std.bytes.Bytes
+}
+
+/// The set a Specific Character Set term names. "ISO_IR 101" and "ISO 2022 IR 101" mean the same here. Spaces, dashes and
+/// small letters do not matter, because many files misspell these names, and some use other names for the same sets.
+fn script_of(term: [u8]) -> Script {
+    let t: Vec<u8> = []
+    for c in term { if c != ' ' && c != '_' && c != '-' { t.push(if c >= 'a' && c <= 'z' { c - 32 } else { c }) } }
+    let s = t.view_of()
+    if s.starts_with(b"ISO2022") { s = s[7..] }
+    if s.eq(b"UTF8") { return .Utf8 }
+    if s.eq(b"GB18030") { return .ChineseWide }
+    if s.eq(b"GBK") { return .Chinese }
+    let old = s.starts_with(b"ISO8859") || s.starts_with(b"8859")
+    let at: u64 = if s.starts_with(b"ISOIR") { 5 } else if s.starts_with(b"ISO8859") { 7 } else if s.starts_with(b"8859") { 4 } else if s.starts_with(b"IR") { 2 } else { return .Western }
+    let n = (parse_ds(s[at..s.len()]) ?? 0.0).to_u64()
+    if old {
+        return match n {
+            2 => .Latin2,
+            3 => .Latin3,
+            4 => .Latin4,
+            5 => .Cyrillic,
+            6 => .Arabic,
+            7 => .Greek,
+            8 => .Hebrew,
+            9 => .Turkish,
+            11 => .Thai,
+            15 => .Latin9,
+            _ => .Western,
+        }
+    }
+    match n {
+        192 => .Utf8,
+        101 => .Latin2,
+        109 => .Latin3,
+        110 => .Latin4,
+        144 => .Cyrillic,
+        127 => .Arabic,
+        126 => .Greek,
+        138 => .Hebrew,
+        148 => .Turkish,
+        203 => .Latin9,
+        166 => .Thai,
+        13 => .ShiftJis,
+        87 | 159 => .Jis,
+        149 => .Korean,
+        58 => .Chinese,
+        _ => .Western,
+    }
+}
+
+/// What follows an ESC, and how many bytes it takes.
+priv fn switched(b: [u8]) -> Option<(Script, u64)> {
+    if b.len() >= 3 {
+        if b.starts_with(b"$)C") { return .Some((.Korean, 3)) }
+        if b.starts_with(b"$)A") { return .Some((.Chinese, 3)) }
+        if b.starts_with(b"$(D") { return .Some((.Jis2, 3)) }
+    }
+    if b.len() < 2 { return .None }
+    if b[0] == '$' && (b[1] == 'B' || b[1] == '@') { return .Some((.Jis, 2)) }
+    if b[0] == '(' && b[1] == 'B' { return .Some((.Western, 2)) }
+    if (b[0] == '(' && b[1] == 'J') || (b[0] == ')' && b[1] == 'I') { return .Some((.ShiftJis, 2)) }
+    if b[0] != '-' { return .None }
+    let s: Script = match b[1] {
+        'A' => .Western,
+        'B' => .Latin2,
+        'C' => .Latin3,
+        'D' => .Latin4,
+        'L' => .Cyrillic,
+        'G' => .Arabic,
+        'F' => .Greek,
+        'H' => .Hebrew,
+        'M' => .Turkish,
+        'b' => .Latin9,
+        'T' => .Thai,
+        _ => return .None,
+    }
+    .Some((s, 2))
+}
+
+priv fn upper_half(s: Script) -> str {
+    match s {
+        .Latin2 => LATIN2,
+        .Latin3 => LATIN3,
+        .Latin4 => LATIN4,
+        .Cyrillic => CYRILLIC,
+        .Arabic => ARABIC,
+        .Greek => GREEK,
+        .Hebrew => HEBREW,
+        .Turkish => TURKISH,
+        .Latin9 => LATIN9,
+        .Thai => THAI,
+        _ => WESTERN,
+    }
+}
+
+priv fn put_utf8(b: [u8], mut o: std.bytes.Bytes) {
+    if b.is_valid_utf8() {
+        o.push_bytes(b)
+        return
+    }
+    // One mark for each broken stretch, as browsers do.
+    let at: u64 = 0
+    while at < b.len() {
+        let c = b[at]
+        let need: u64 = if c < 0x80 { 1 } else if c >= 0xC2 && c < 0xE0 { 2 } else if c >= 0xE0 && c < 0xF0 { 3 } else if c >= 0xF0 && c < 0xF5 { 4 } else { 0 }
+        let n: u64 = 1
+        while n < need && at + n < b.len() {
+            let x = b[at + n]
+            let lo: u8 = if n > 1 { 0x80 } else if c == 0xE0 { 0xA0 } else if c == 0xF0 { 0x90 } else { 0x80 }
+            let hi: u8 = if n > 1 { 0xBF } else if c == 0xED { 0x9F } else if c == 0xF4 { 0x8F } else { 0xBF }
+            if x < lo || x > hi { break }
+            n += 1
+        }
+        if n == need { o.push_bytes(b[at..at + n]) } else { o.push_str("\u{fffd}") }
+        at += n
+    }
+}
+
+/// Runs of East Asian bytes stay apart, so half a letter at the end of one cannot join the next.
+priv fn put_run(mut out: Vec<Run>, s: Script, b: [u8]) {
+    if b.len() == 0 { return }
+    let east = s is .ShiftJis | .Korean | .Chinese | .ChineseWide | .Jis | .Jis2
+    let kind: Script = if s is .Jis | .Jis2 { .Japanese } else if east { s } else { .Utf8 }
+    let last = out.len()
+    if last == 0 || east || out[last - 1].script != kind {
+        out.push(Run { script: kind, body: std.bytes.Bytes.new() })
+        last += 1
+    }
+    let r = last - 1
+    if s is .Jis | .Jis2 {
+        // Two-byte sets in their 7-bit form become EUC. Delimiters stay ASCII.
+        let i: u64 = 0
+        while i < b.len() {
+            if b[i] < 33 || (b[i] == '^' && i % 2 == 0 && b.len() % 2 == 1) {
+                out[r].body.push_byte(b[i])
+                i += 1
+                continue
+            }
+            if s is .Jis2 { out[r].body.push_byte(0x8F) }
+            out[r].body.push_byte(b[i] | 128)
+            if i + 1 < b.len() { out[r].body.push_byte(b[i + 1] | 128) }
+            i += 2
+        }
+    } else if east {
+        out[r].body.push_bytes(b)
+    } else if s is .Utf8 {
+        put_utf8(b, mut out[r].body)
+    } else {
+        let half = upper_half(s)
+        for c in b {
+            if c < 128 {
+                out[r].body.push_byte(c)
+                continue
+            }
+            let at: u64 = 0
+            for _ in 0..(c - 128) { at += std.text.decode_char(half, at).len }
+            out[r].body.push_str(half[at..at + std.text.decode_char(half, at).len])
+        }
+    }
+}
+
+/// Bytes of a text value as runs. `sets` is the value of Specific Character Set, empty for VRs that are always ASCII.
+pub fn runs(b: [u8], sets: [u8]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let plain = true
+    let escapes = false
+    for c in b {
+        if c > 126 || c == 27 { plain = false }
+        if c == 27 { escapes = true }
+    }
+    if plain {
+        put_run(mut out, .Utf8, b)
+        return out
+    }
+    let end: u64 = 0
+    while end < sets.len() && sets[end] != '\\' { end += 1 }
+    let first = script_of(trimmed(sets[0..end]))
+    if first is .Jis { first = .Western }
+    if !escapes {
+        put_run(mut out, first, b)
+        return out
+    }
+    let now = first
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 27 {
+            put_run(mut out, now, b[at..i])
+            if switched(b[i + 1..b.len()]) is .Some(s) {
+                now = s.0
+                i += s.1
+            }
+            at = i + 1
+        } else if c == '^' || c == '=' || c == '\\' || c == 10 || c == 13 {
+            // These put the first set back, except inside a two-byte letter.
+            if !(now is .Jis | .Jis2) || (i - at) % 2 == 0 {
+                put_run(mut out, now, b[at..i])
+                put_run(mut out, .Utf8, b[i..i + 1])
+                at = i + 1
+                now = first
+            }
+        }
+        i += 1
+    }
+    if at < b.len() { put_run(mut out, now, b[at..b.len()]) }
+    out
+}
+
+fn blank(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// Without blanks at either end.
+pub fn trimmed(s: [u8]) -> [u8] {
+    let a: u64 = 0
+    let b = s.len()
+    while a < b && blank(s[a]) { a += 1 }
+    while b > a && blank(s[b - 1]) { b -= 1 }
+    s[a..b]
+}
+
+/// How a value is best handed over.
+@derive(Copy, Eq)
+pub enum Form {
+    /// One text, line ends and backslashes included.
+    Whole
+    /// Texts with a backslash between them.
+    Words
+    Numbers
+    Tags
+    Bytes
+    Items
+}
+
+/// Always in the default alphabet, whatever the file's character set.
+priv fn ascii_only(v: u32) -> bool {
+    v == vr('A', 'E') || v == vr('A', 'S') || v == vr('C', 'S') || v == vr('D', 'A') || v == vr('D', 'S') || v == vr('D', 'T') || v == vr('I', 'S') || v == vr('T', 'M') || v == vr('U', 'I') || v == vr('U', 'R')
+}
+
+pub fn form_of(v: u32) -> Form {
+    if v == SQ { return .Items }
+    if v == vr('A', 'T') { return .Tags }
+    if v == vr('L', 'T') || v == vr('S', 'T') || v == vr('U', 'T') || v == vr('U', 'R') { return .Whole }
+    if v == vr('U', 'S') || v == vr('S', 'S') || v == vr('U', 'L') || v == vr('S', 'L') || v == vr('F', 'L') || v == vr('F', 'D') || v == vr('S', 'V') || v == vr('U', 'V') || v == vr('D', 'S') || v == vr('I', 'S') { return .Numbers }
+    if v == UN || (v >> 8) == 0x4F { return .Bytes }
+    .Words
+}
+
+/// A text value without its padding: at the very end, and around each of several values.
+priv fn clean(b: [u8], v: u32) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.with_capacity(b.len())
+    let n = b.len()
+    while n > 0 && (b[n - 1] == ' ' || b[n - 1] == 0) { n -= 1 }
+    if form_of(v) is .Whole {
+        o.push_bytes(b[0..n])
+        return o
+    }
+    // A blank is never part of a two-byte letter, so what stands around it can be cut before decoding.
+    let both = !(v == vr('P', 'N') || v == vr('L', 'O') || v == vr('S', 'H') || v == vr('U', 'C'))
+    let at: u64 = 0
+    while at <= n {
+        let to = at
+        while to < n && b[to] != '\\' { to += 1 }
+        let a = at
+        let z = to
+        while both && a < z && blank(b[a]) { a += 1 }
+        while z > a && (b[z - 1] == ' ' || (both && blank(b[z - 1]))) { z -= 1 }
+        if at > 0 { o.push_byte('\\') }
+        o.push_bytes(b[a..z])
+        at = to + 1
+    }
+    o
+}
+
+/// A text value ready to read, as runs.
+pub fn words(b: [u8], v: u32, sets: [u8]) -> Vec<Run> {
+    let none: [u8] = b""
+    runs(clean(b, v), if ascii_only(v) { none } else { sets })
+}
+
+/// The same in one piece. Letters of the East Asian sets show as "?".
+pub fn plain_words(b: [u8], v: u32, sets: [u8]) -> str {
+    let o = std.bytes.Bytes.new()
+    for r in words(b, v, sets) {
+        if r.script is .Utf8 {
+            o.push_bytes(r.body)
+            continue
+        }
+        let i: u64 = 0
+        while i < r.body.len() {
+            let c = r.body.view_of()[i]
+            if c < 128 { o.push_byte(c) } else { o.push_byte('?') }
+            i += if c < 128 || (r.script is .ShiftJis && c >= 0xA1 && c < 0xE0) { 1u64 } else if r.script is .Japanese && c == 0x8F { 3u64 } else { 2u64 }
+        }
+    }
+    o.to_str() catch { _ => "" }
+}
+
+/// Numbers of a value: binary ones, DS and IS. An empty place is infinity, something that is no number NaN.
+pub fn numbers(b: [u8], v: u32, big: bool) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if v == vr('D', 'S') || v == vr('I', 'S') {
+        let t = clean(b, v)
+        let s = t.view_of()
+        let at: u64 = 0
+        while at <= s.len() {
+            let to = at
+            while to < s.len() && s[to] != '\\' { to += 1 }
+            out.push(if to == at { std.f64.INFINITY } else { parse_ds(s[at..to]) ?? std.f64.NAN })
+            at = to + 1
+        }
+        return out
+    }
+    let size: u64 = if v == vr('U', 'S') || v == vr('S', 'S') || v == vr('A', 'T') { 2 } else if v == vr('F', 'D') || v == vr('S', 'V') || v == vr('U', 'V') { 8 } else { 4 }
+    let doc = El { tag: 0x0028_0000, vr: v, depth: 0, at: 0, len: b.len() }
+    for k in 0..b.len() / size {
+        let .Some(x) = binary(b, doc, k, big) else { break }
+        out.push(x)
+    }
+    out
+}

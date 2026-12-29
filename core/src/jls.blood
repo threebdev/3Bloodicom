@@ -1,0 +1,556 @@
+namespace bloodicom
+
+// JPEG-LS (ITU-T T.87), lossless and near-lossless, one component or three stored one after another.
+
+/// What one context has learned.
+@derive(Copy)
+struct Ctx {
+    a: i32
+    b: i32
+    c: i32
+    n: i32
+}
+
+struct Ls {
+    ctx: [Ctx; 367]
+    nn: [i32; 2]
+    run: u64
+    maxval: i32
+    near: i32
+    t1: i32
+    t2: i32
+    t3: i32
+    reset: i32
+    range: i32
+    qbpp: u64
+    limit: u64
+}
+
+const J: [u8; 32] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+/// JPEG-LS bit reader: after an FF byte, the next one carries only 7 bits.
+@derive(Copy)
+struct LsBits {
+    bb: u64
+    bc: u64
+    at: u64
+    ff: bool
+    pad: u64
+}
+
+@inline(always)
+priv fn LsBits.refill(mut b: LsBits, d: [u8]) {
+    if !b.ff && b.at + 8 <= d.len() {
+        let w = std.bytes.load_u64_be(d, b.at)
+        let n = w ^ 0xFFFF_FFFF_FFFF_FFFF
+        if (n.wrapping_sub(0x0101_0101_0101_0101) & w & 0x8080_8080_8080_8080) == 0 {
+            b.bb |= w >> (b.bc & 63)
+            b.at += (63 - (b.bc & 63)) >> 3
+            b.bc |= 56
+            return
+        }
+    }
+    b.refill_slow(d)
+}
+
+@inline(never)
+priv fn LsBits.refill_slow(mut b: LsBits, d: [u8]) {
+    // The fast path may leave stray low bits beyond `bc`; clear them before adding by hand.
+    b.bb = if b.bc == 0 { 0 } else { b.bb & (0xFFFF_FFFF_FFFF_FFFFu64 << ((64 - b.bc) & 63)) }
+    while b.bc <= 56 {
+        let v: u64 = 0
+        if b.at < d.len() {
+            v = d[b.at].to_u64()
+            if v == 0xFF && (b.at + 1 >= d.len() || d[b.at + 1] >= 0x80) {
+                v = 0
+                b.pad += 1
+                b.ff = false
+            } else {
+                b.at += 1
+                if b.ff {
+                    b.bb |= (v << 57) >> b.bc
+                    b.bc += 7
+                    b.ff = v == 0xFF
+                    continue
+                }
+                b.ff = v == 0xFF
+            }
+        } else {
+            b.pad += 1
+        }
+        b.bb |= (v << 56) >> b.bc
+        b.bc += 8
+    }
+}
+
+/// Limited-length Golomb code with parameter `k`.
+@inline(always)
+@overflow(wrap)
+priv fn golomb(mut b: LsBits, d: [u8], k: u64, limit: u64, qbpp: u64) -> i32 {
+    if b.bc < 48 { b.refill(d) }
+    let z = b.bb.leading_zeros()
+    if z + 1 + k <= 48 && z < limit {
+        b.bb = b.bb << (z + 1)
+        let v = (b.bb >> 1) >> ((63 - k) & 63)
+        b.bb = b.bb << k
+        b.bc -= z + 1 + k
+        return ((z << k) | v).to_i32()
+    }
+    golomb_slow(mut b, d, k, limit, qbpp)
+}
+
+@inline(never)
+priv fn golomb_slow(mut b: LsBits, d: [u8], k: u64, limit: u64, qbpp: u64) -> i32 {
+    let z: u64 = 0
+    while z <= limit {
+        if b.bc < 8 { b.refill(d) }
+        let bit = b.bb >> 63
+        b.bb = b.bb << 1
+        b.bc -= 1
+        if bit == 1 { break }
+        z += 1
+    }
+    if b.bc < 32 { b.refill(d) }
+    let n = if z < limit { k } else { qbpp }
+    let v = (b.bb >> 1) >> ((63 - n) & 63)
+    b.bb = b.bb << n
+    b.bc -= n
+    if z < limit { ((z << k) | v).to_i32() } else { (v + 1).to_i32() }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn iabs(x: i32) -> i32 { if x < 0 { 0 - x } else { x } }
+
+priv fn clampi(x: i32, lo: i32, hi: i32) -> i32 { if x > hi || x < lo { lo } else { x } }
+
+priv fn log2_up(x: i32) -> u64 {
+    let n: u64 = 0
+    while (1i64 << n.to_i64()) < x.to_i64() { n += 1 }
+    n
+}
+
+priv fn Ls.new(maxval: i32, near: i32, lse: [i32; 4]) -> Ls {
+    let t1: i32 = 0
+    let t2: i32 = 0
+    let t3: i32 = 0
+    if maxval >= 128 {
+        let f = (std.num.min(maxval, 4095) + 128) / 256
+        t1 = clampi(f + 2 + 3 * near, near + 1, maxval)
+        t2 = clampi(f * 4 + 3 + 5 * near, t1, maxval)
+        t3 = clampi(f * 17 + 4 + 7 * near, t2, maxval)
+    } else {
+        let f = 256 / (maxval + 1)
+        t1 = clampi(std.num.max(2, 3 / f + 3 * near), near + 1, maxval)
+        t2 = clampi(std.num.max(3, 7 / f + 5 * near), t1, maxval)
+        t3 = clampi(std.num.max(4, 21 / f + 7 * near), t2, maxval)
+    }
+    if lse[0] != 0 { t1 = lse[0] }
+    if lse[1] != 0 { t2 = lse[1] }
+    if lse[2] != 0 { t3 = lse[2] }
+    let range = (maxval + 2 * near) / (2 * near + 1) + 1
+    let bpp = std.num.max(2u64, log2_up(maxval + 1))
+    let a0 = std.num.max(2, (range + 32) / 64)
+    Ls {
+        ctx: [Ctx { a: a0, b: 0, c: 0, n: 1 }; 367],
+        nn: [0i32; 2],
+        run: 0,
+        maxval,
+        near,
+        t1,
+        t2,
+        t3,
+        reset: if lse[3] != 0 { lse[3] } else { 64 },
+        range,
+        qbpp: log2_up(range),
+        limit: 2 * (bpp + std.num.max(8u64, bpp)),
+    }
+}
+
+/// A gradient's class, -4 to 4, without branches: how many thresholds it passes, with its sign.
+@inline(always)
+@overflow(wrap)
+priv fn quant(d: i32, t1: i32, t2: i32, t3: i32, near: i32) -> i32 {
+    let sg = d >> 31
+    let m = (d ^ sg) - sg
+    // near - m is negative exactly when m > near, and so on.
+    let q = 0 - (((near - m) >> 31) + ((t1 - 1 - m) >> 31) + ((t2 - 1 - m) >> 31) + ((t3 - 1 - m) >> 31))
+    (q ^ sg) - sg
+}
+
+/// Smallest k with n << k >= a.
+@inline(always)
+@overflow(wrap)
+priv fn order_of(n: i32, a: i32) -> u64 {
+    let k = std.num.max(0, std.u32.leading_zeros(n.to_u32()).to_i32() - std.u32.leading_zeros(a.to_u32()).to_i32())
+    k += if (n << k) < a { 1 } else { 0 }
+    k.to_u64() & 31
+}
+
+/// The part of every context number that depends only on the line above.
+@overflow(wrap)
+priv fn slopes(up: [i32], w: u64, t1: i32, t2: i32, t3: i32, near: i32, mut g: [i32]) {
+    if up.len() < w + 2 || g.len() < w + 2 { return }
+    for x in 0..w + 1 { g[x] = quant(up[x + 1] - up[x], t1, t2, t3, near) }
+    let was = g[0]
+    for x in 1..w + 1 {
+        let q = g[x]
+        g[x] = 81 * q + 9 * was
+        was = q
+    }
+}
+
+/// One line. `two` is [corner, previous line.., pad, left edge, this line..]: `w + 2` values each.
+@inline(always)
+@overflow(wrap)
+priv fn line(mut s: Ls, mut bits: LsBits, d: [u8], w: u64, near: i32, mut two: [i32], mut g: [i32]) {
+    let r = w + 2
+    if w == 0 || w > MAX_SIDE || two.len() != 2 * r || g.len() != r { return }
+    let b = bits
+    let (t1, t2, t3, maxval, reset) = (s.t1, s.t2, s.t3, s.maxval, s.reset)
+    let step = 2 * near + 1
+    let wrap = s.range * step
+    let qbpp = s.qbpp
+    let limit = s.limit
+    // Edges: right of the last pixel above repeats it; left of the first is the pixel above.
+    two[w + 1] = two[w]
+    two[r] = two[1]
+    slopes(two[0..r], w, t1, t2, t3, near, mut g)
+    let x: u64 = 1
+    let ra = two[r]
+    let rc = two[0]
+    let rb = two[1]
+    while x <= w {
+        let rd = two[x + 1]
+        let q = g[x] + quant(rc - ra, t1, t2, t3, near)
+        if q != 0 {
+            // `sg` is all ones for a negative context: (v ^ sg) - sg flips the sign.
+            let sg = q >> 31
+            let i = std.num.min(((q ^ sg) - sg).to_u64(), 366)
+            let was = s.ctx[i]
+            let n = was.n
+            let a = was.a
+            let k = order_of(n, a)
+            // Median edge detector (the middle of left, above and their plane) plus the learned correction.
+            let lo = std.num.min(ra, rb)
+            let hi = std.num.max(ra, rb)
+            let p = std.num.max(lo, std.num.min(hi, ra + rb - rc))
+            p = std.num.clamp(p + ((was.c ^ sg) - sg), 0, maxval)
+            let m = golomb(mut b, d, k, limit - qbpp - 1, qbpp)
+            let e = (m >> 1) ^ (0 - (m & 1))
+            let bi = was.b
+            let ci = was.c
+            if near == 0 && k == 0 && 2 * bi <= 0 - n { e = -1 - e }
+            // Learn.
+            bi += e * step
+            a += iabs(e)
+            if n == reset {
+                a = a >> 1
+                bi = bi >> 1
+                n = n >> 1
+            }
+            n += 1
+            if bi <= 0 - n {
+                bi = std.num.max(bi + n, 1 - n)
+                ci = std.num.max(ci - 1, -128)
+            } else if bi > 0 {
+                bi = std.num.min(bi - n, 0)
+                ci = std.num.min(ci + 1, 127)
+            }
+            s.ctx[i] = Ctx { a: std.num.min(a, 0x0FFF_FFFF), b: bi, c: ci, n }
+            let v = p + ((e ^ sg) - sg) * step
+            if v < 0 - near { v += wrap } else if v > maxval + near { v -= wrap }
+            v = std.num.clamp(v, 0, maxval)
+            two[r + x] = v
+            ra = v
+            rc = rb
+            rb = rd
+            x += 1
+            continue
+        }
+        // Run mode: repeat the left pixel.
+        let left = w - x + 1
+        let ended = false
+        while left > 0 {
+            if b.bc < 24 { b.refill(d) }
+            let bit = b.bb >> 63
+            b.bb = b.bb << 1
+            b.bc -= 1
+            let j = J[s.run & 31].to_u64()
+            if bit == 1 {
+                let full = 1u64 << j
+                let c = std.num.min(full, left)
+                for i in 0..c { two[r + x + i] = ra }
+                x += c
+                left -= c
+                if c == full && s.run < 31 { s.run += 1 }
+            } else {
+                let c = (b.bb >> 1) >> ((63 - j) & 63)
+                b.bb = b.bb << j
+                b.bc -= j
+                c = std.num.min(c, left)
+                for i in 0..c { two[r + x + i] = ra }
+                x += c
+                left -= c
+                ended = true
+                break
+            }
+        }
+        if !ended || x > w { break }
+        // Run interruption pixel.
+        rb = two[x]
+        let same = iabs(ra - rb) <= near
+        let ri: u64 = if same { 1 } else { 0 }
+        let i = 365 + ri
+        let n = s.ctx[i].n
+        let temp = if same { s.ctx[i].a + (n >> 1) } else { s.ctx[i].a }
+        let k = order_of(n, temp)
+        let lim = limit - J[s.run & 31].to_u64() - 1
+        let em = golomb(mut b, d, k, lim - qbpp - 1, qbpp)
+        let t = em + ri.to_i32()
+        let map = (t & 1) == 1
+        let mag = (t + (t & 1)) >> 1
+        let e = if (k != 0 || 2 * s.nn[ri] >= n) == map { 0 - mag } else { mag }
+        if e < 0 { s.nn[ri] += 1 }
+        let a = s.ctx[i].a + ((em + 1 - ri.to_i32()) >> 1)
+        if n == reset {
+            a = a >> 1
+            n = n >> 1
+            s.nn[ri] = s.nn[ri] >> 1
+        }
+        s.ctx[i].a = std.num.min(a, 0x0FFF_FFFF)
+        s.ctx[i].n = n + 1
+        let v = if same { ra + e * step } else if ra > rb { rb - e * step } else { rb + e * step }
+        if v < 0 - near { v += wrap } else if v > maxval + near { v -= wrap }
+        v = std.num.clamp(v, 0, maxval)
+        two[r + x] = v
+        if s.run > 0 { s.run -= 1 }
+        ra = v
+        rc = rb
+        rb = two[x + 1]
+        x += 1
+    }
+    bits = b
+}
+
+@inline(never)
+priv fn line_lossless(mut s: Ls, mut b: LsBits, d: [u8], w: u64, mut two: [i32], mut g: [i32]) { line(mut s, mut b, d, w, 0, mut two, mut g) }
+
+@inline(never)
+priv fn line_near(mut s: Ls, mut b: LsBits, d: [u8], w: u64, mut two: [i32], mut g: [i32]) {
+    let near = s.near
+    line(mut s, mut b, d, w, near, mut two, mut g)
+}
+
+priv fn store_row(mut dst: [u16], src: [i32]) {
+    let n = std.num.min(dst.len(), src.len())
+    for i in 0..n { dst[i] = src[i].to_u16() }
+}
+
+pub fn jls(d: [u8], w: u64, h: u64, nc: u64, mut out: [u16]) fails { Bad } {
+    if out.len() < w * h * nc { fail .BufferTooSmall }
+    let f = JFrame.empty()
+    let lse = [0i32; 4]
+    let maxval: i32 = 0
+    let done: u64 = 0
+    let at: u64 = 0
+    while at + 4 <= d.len() {
+        if d[at] != 0xFF || d[at + 1] == 0xFF || d[at + 1] < 0xC0 {
+            at += 1
+            continue
+        }
+        let m = d[at + 1]
+        if m == 0xD8 {
+            at += 2
+            continue
+        }
+        if m == 0xD9 { fail .Truncated }
+        let len = u16_at(d, at + 2, true).to_u64()
+        if len < 2 || at + 2 + len > d.len() { fail .Truncated }
+        let body = at + 4
+        let end = at + 2 + len
+        if m == 0xF7 {
+            f.read(d, body, len - 2, 55)?
+            if f.w != w || f.h != h || f.nc != nc { fail .BadSize }
+            if f.prec < 2 || f.prec > 16 { fail .UnsupportedCodec }
+            if maxval == 0 { maxval = (1i32 << f.prec.to_i32()) - 1 }
+        } else if m == 0xF8 {
+            if len < 13 || d[body] != 1 { fail .UnsupportedCodec }
+            let mv = u16_at(d, body + 1, true).to_i32()
+            if mv != 0 { maxval = mv }
+            for i in 0..4u64 { lse[i] = u16_at(d, body + 3 + 2 * i, true).to_i32() }
+        } else if m == 0xDD {
+            if len >= 4 && u16_at(d, body, true) != 0 { fail .UnsupportedCodec }
+        } else if m == 0xDA {
+            if f.sof == 0 || maxval < 1 { fail .BadCodec }
+            let ns = d[body].to_u64()
+            if ns == 0 || ns > 4 || len < 6 + 2 * ns { fail .BadCodec }
+            let near = d[body + 1 + 2 * ns].to_i32()
+            let ilv = d[body + 2 + 2 * ns]
+            if near > maxval / 2 || (d[body + 3 + 2 * ns] & 15) != 0 { fail .BadCodec }
+            if (ns > 1 && ilv != 1 && ilv != 2) || done + ns > nc { fail .UnsupportedCodec }
+            if lse[0] != 0 && (lse[0] <= near || lse[1] < lse[0] || lse[2] < lse[1]) { fail .BadCodec }
+            if lse[3] != 0 && lse[3] < 3 { fail .BadCodec }
+            let st = Ls.new(maxval, near, lse)
+            let r = w + 2
+            let rows: Vec<Vec<i32>> = []
+            for _ in 0..ns { rows.push(Vec.filled<i32>(2 * r, 0)) }
+            let g = Vec.filled<i32>(r, 0)
+            let runs = [0u64; 4]
+            let b = LsBits { bb: 0, bc: 0, at: end, ff: false, pad: 0 }
+            if ns > 1 && ilv == 2 {
+                if ns != nc { fail .UnsupportedCodec }
+                together(mut st, mut b, d, w, h, nc, mut out)?
+                return
+            }
+            for y in 0..h {
+                for c in 0..ns {
+                    st.run = runs[c]
+                    let two = rows[c].view_of_mut()
+                    if near == 0 {
+                        line_lossless(mut st, mut b, d, w, mut two, mut g)
+                    } else {
+                        line_near(mut st, mut b, d, w, mut two, mut g)
+                    }
+                    runs[c] = st.run
+                    let o = y * w * nc + done + c
+                    if nc == 1 {
+                        store_row(mut out[o..o + w], two[r + 1..r + 1 + w])
+                    } else {
+                        for x in 0..w { out[o + x * nc] = two[r + 1 + x].to_u16() }
+                    }
+                    for x in 0..r { two[x] = two[r + x] }
+                }
+                if b.pad * 8 > b.bc { fail .Truncated }
+            }
+            done += ns
+            if done == nc { return }
+            at = b.at
+            // The reader may have looked past the scan's end; step back to its marker.
+            at = if at > end + 16 { at - 16 } else { end }
+            while at + 1 < d.len() && !(d[at] == 0xFF && d[at + 1] >= 0x80) { at += 1 }
+            continue
+        }
+        at = end
+    }
+    fail .Truncated
+}
+
+/// One pixel in regular mode with context `q`, for components stored pixel by pixel.
+priv fn regular(mut s: Ls, mut b: LsBits, d: [u8], q: i32, ra: i32, rb: i32, rc: i32) -> i32 {
+    let sg = q >> 31
+    let i = std.num.min(((q ^ sg) - sg).to_u64(), 364)
+    let t = s.ctx[i]
+    let k = order_of(t.n, t.a)
+    let lo = std.num.min(ra, rb)
+    let hi = std.num.max(ra, rb)
+    let p = std.num.clamp(std.num.max(lo, std.num.min(hi, ra + rb - rc)) + ((t.c ^ sg) - sg), 0, s.maxval)
+    let m = golomb(mut b, d, k, s.limit - s.qbpp - 1, s.qbpp)
+    let e = (m >> 1) ^ (0 - (m & 1))
+    if s.near == 0 && k == 0 && 2 * t.b <= 0 - t.n { e = -1 - e }
+    let step = 2 * s.near + 1
+    t.b += e.wrapping_mul(step)
+    t.a = std.num.min(t.a.wrapping_add(iabs(e)), 0x0FFF_FFFF)
+    if t.n == s.reset {
+        t.a = t.a >> 1
+        t.b = t.b >> 1
+        t.n = t.n >> 1
+    }
+    t.n += 1
+    if t.b <= 0 - t.n {
+        t.b = std.num.max(t.b + t.n, 1 - t.n)
+        t.c = std.num.max(t.c - 1, -128)
+    } else if t.b > 0 {
+        t.b = std.num.min(t.b - t.n, 0)
+        t.c = std.num.min(t.c + 1, 127)
+    }
+    s.ctx[i] = t
+    finish(s, p, ((e ^ sg) - sg).wrapping_mul(step))
+}
+
+priv fn finish(s: Ls, p: i32, e: i32) -> i32 {
+    let v = p.wrapping_add(e)
+    let wrap = s.range * (2 * s.near + 1)
+    if v < 0 - s.near { v = v.wrapping_add(wrap) } else if v > s.maxval + s.near { v = v.wrapping_sub(wrap) }
+    std.num.clamp(v, 0, s.maxval)
+}
+
+/// Components interleaved pixel by pixel (ILV 2): one set of contexts, and runs only where all agree.
+priv fn together(mut s: Ls, mut b: LsBits, d: [u8], w: u64, h: u64, nc: u64, mut out: [u16]) fails { Bad } {
+    let r = (w + 2) * nc
+    let up = Vec.filled<i32>(r, 0)
+    let cur = Vec.filled<i32>(r, 0)
+    let q = [0i32; 4]
+    for y in 0..h {
+        for c in 0..nc {
+            up[(w + 1) * nc + c] = up[w * nc + c]
+            cur[c] = up[nc + c]
+        }
+        let x: u64 = 1
+        while x <= w {
+            let any = false
+            for c in 0..nc {
+                let ra = cur[(x - 1) * nc + c]
+                let rb = up[x * nc + c]
+                let rc = up[(x - 1) * nc + c]
+                let rd = up[(x + 1) * nc + c]
+                q[c] = 81 * quant(rd - rb, s.t1, s.t2, s.t3, s.near) + 9 * quant(rb - rc, s.t1, s.t2, s.t3, s.near) + quant(rc - ra, s.t1, s.t2, s.t3, s.near)
+                if q[c] != 0 { any = true }
+            }
+            if any {
+                for c in 0..nc { cur[x * nc + c] = regular(mut s, mut b, d, q[c], cur[(x - 1) * nc + c], up[x * nc + c], up[(x - 1) * nc + c]) }
+                x += 1
+                continue
+            }
+            let from = x - 1
+            let ended = false
+            while x <= w && !ended {
+                if b.bc < 24 { b.refill(d) }
+                let bit = b.bb >> 63
+                b.bb = b.bb << 1
+                b.bc -= 1
+                let j = J[s.run & 31].to_u64()
+                let n = 1u64 << j
+                if bit == 0 {
+                    n = (b.bb >> 1) >> ((63 - j) & 63)
+                    b.bb = b.bb << j
+                    b.bc -= j
+                    ended = true
+                } else if n <= w - x + 1 && s.run < 31 {
+                    s.run += 1
+                }
+                n = std.num.min(n, w - x + 1)
+                for _ in 0..n {
+                    for c in 0..nc { cur[x * nc + c] = cur[from * nc + c] }
+                    x += 1
+                }
+            }
+            if !ended || x > w { break }
+            for c in 0..nc {
+                let ra = cur[(x - 1) * nc + c]
+                let rb = up[x * nc + c]
+                let t = s.ctx[365]
+                let k = order_of(t.n, t.a)
+                let m = golomb(mut b, d, k, s.limit - J[s.run & 31].to_u64() - 1 - s.qbpp - 1, s.qbpp)
+                let mag = (m + (m & 1)) >> 1
+                let e = if (k != 0 || 2 * s.nn[0] >= t.n) == ((m & 1) == 1) { 0 - mag } else { mag }
+                if e < 0 { s.nn[0] += 1 }
+                t.a = std.num.min(t.a.wrapping_add((m + 1) >> 1), 0x0FFF_FFFF)
+                if t.n == s.reset {
+                    t.a = t.a >> 1
+                    t.n = t.n >> 1
+                    s.nn[0] = s.nn[0] >> 1
+                }
+                t.n += 1
+                s.ctx[365] = t
+                let step = 2 * s.near + 1
+                cur[x * nc + c] = finish(s, rb, if ra > rb { 0 - e.wrapping_mul(step) } else { e.wrapping_mul(step) })
+            }
+            if s.run > 0 { s.run -= 1 }
+            x += 1
+        }
+        if b.pad * 8 > b.bc { fail .Truncated }
+        for i in 0..w * nc { out[y * w * nc + i] = cur[nc + i].to_u16() }
+        for i in 0..r { up[i] = cur[i] }
+    }
+}

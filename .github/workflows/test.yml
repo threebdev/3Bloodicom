@@ -1,0 +1,41 @@
+name: test
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  package:
+    # The finished package in js/dist, as a visitor gets it. No Blood needed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: 22 }
+      - run: node --test js/test/library.test.mjs js/test/faults.test.mjs
+      - run: node js/test/fuzz.mjs 60
+      - name: Browser tests
+        run: |
+          npm install --no-save --ignore-scripts puppeteer-core@26.3.0
+          CHROME="$(command -v google-chrome)" node --test js/test/viewer.test.mjs
+  source:
+    # Tests the Blood source and builds js/dist again from it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: Install Blood 0.0.25
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git clone --depth 1 -b v0.0.25 https://github.com/anomalyco/blood "$RUNNER_TEMP/blood"
+          sh "$RUNNER_TEMP/blood/tools/install/install.sh" --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          sudo apt-get update && sudo apt-get install -y clang lld
+      - run: blood test
+      - run: sh build.sh
+      - name: Does js/dist belong to the source?
+        # Another version of clang can give other bytes, so a difference is a warning, not a failure.
+        run: git diff --stat --exit-code js/dist || echo "::warning::js/dist differs from what this machine builds"

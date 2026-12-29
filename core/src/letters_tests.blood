@@ -1,0 +1,28 @@
+namespace bloodicom
+
+priv fn say(b: [u8], sets: [u8]) -> str { plain_words(b, vr('L', 'O'), sets) }
+
+test "letters: one-byte sets, UTF-8 and the switch between sets" {
+    assert say(b"Gr\xF6\xDFe", b"ISO_IR 100") == "Größe"
+    assert say(b"Gr\xC3\xB6\xC3\x9Fe", b"ISO_IR 192") == "Größe"
+    // Russian, Greek and Arabic letters stand in the same upper half.
+    assert say(b"\xBB\xEE\xDA", b"ISO_IR 144") == "Люк"
+    assert say(b"\xC4\xE9", b"ISO_IR 126") == "Δι"
+    // An escape moves from the first set to the second, and a new part starts with the first again.
+    assert say(b"a\x1B-F\xC4b", b"ISO 2022 IR 6\\ISO 2022 IR 126") == "aΔb"
+}
+
+test "letters: any bytes with any set end in text" {
+    let r: u32 = 7
+    let names = ["ISO_IR 100", "ISO_IR 192", "ISO 2022 IR 6\\ISO 2022 IR 87", "GB18030", "\\ISO 2022 IR 149", "nonsense"]
+    for n in 0..3000u64 {
+        let b: Vec<u8> = []
+        for _ in 0..(n % 23) {
+            r = r.wrapping_mul(1664525).wrapping_add(1013904223)
+            let x = ((r >> 16) & 255).to_u8()
+            b.push(if x < 40 { 0x1B } else if x < 60 { '$' } else { x })
+        }
+        let s = say(b, std.bytes.of_str(names[n % 6]))
+        assert s.len() <= 4 * b.len() + 8
+    }
+}

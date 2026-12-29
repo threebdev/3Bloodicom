@@ -1,0 +1,109 @@
+namespace bloodicom
+
+// The DICOM data dictionary: tag to VR and keyword, and back. `DICT` holds one sorted line per tag.
+
+/// A tag whose VR is US or SS depending on Pixel Representation.
+pub const XS: u32 = 0x5853
+
+/// Eight upper-case hex digits at `at`.
+priv fn hex8(d: [u8], at: u64) -> u32 {
+    let v: u32 = 0
+    for i in at..at + 8 {
+        let c = d[i]
+        v = (v << 4) | (if c <= '9' { c - '0' } else { c - 'A' + 10 }).to_u32()
+    }
+    v
+}
+
+/// Start of the line in `t` for `tag`, or `.None`. Lines are sorted, `\n` ended, and begin with 8 hex digits.
+fn find_line(t: [u8], tag: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = t.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        while m > lo && t[m - 1] != '\n' { m -= 1 }
+        let v = hex8(t, m)
+        if v == tag { return .Some(m) }
+        if v < tag {
+            while t[m] != '\n' { m += 1 }
+            lo = m + 1
+        } else {
+            hi = m
+        }
+    }
+    .None
+}
+
+/// Overlays and curves repeat every two groups: 6002 reads as 6000.
+fn base_tag(tag: u32) -> u32 {
+    let g = tag >> 24
+    if (g == 0x60 || g == 0x50) && ((tag >> 16) & 1) == 0 { return tag & 0xFF00_FFFF }
+    tag
+}
+
+/// The VR the standard gives a tag, 0 if it does not know the tag.
+pub fn vr_of(tag: u32) -> u32 {
+    if ((tag >> 16) & 1) == 1 {
+        // Private creators are LO; other private tags have no VR of their own.
+        let e = tag & 0xFFFF
+        return if e >= 0x10 && e <= 0xFF { vr('L', 'O') } else { 0 }
+    }
+    if (tag & 0xFFFF) == 0 { return vr('U', 'L') }
+    let t = DICT
+    if find_line(t, tag) is .Some(i) { return vr(t[i + 8], t[i + 9]) }
+    if tag >> 24 == 0x60 { return overlay_vr(tag & 0xFFFF) }
+    0
+}
+
+priv fn overlay_vr(e: u32) -> u32 {
+    match e {
+        0x10 | 0x11 | 0x12 | 0x51 | 0x100 | 0x102 => vr('U', 'S'),
+        0x15 | 0x1302 | 0x1303 => vr('I', 'S'),
+        0x40 | 0x45 => vr('C', 'S'),
+        0x50 => vr('S', 'S'),
+        0x22 | 0x1500 => vr('L', 'O'),
+        0x3000 => OW,
+        0x4000 => vr('L', 'T'),
+        _ => 0,
+    }
+}
+
+/// The keyword of a tag, such as `PatientName`; empty if the standard has none.
+pub fn keyword_of(tag: u32) -> [u8] {
+    let t = DICT
+    let .Some(i) = find_line(t, tag) else { return t[0..0] }
+    let z = i + 10
+    while t[z] != '\n' { z += 1 }
+    t[i + 10..z]
+}
+
+/// A tag from its keyword, from eight hex digits, or from `gggg,eeee`.
+pub fn tag_of(name: [u8]) -> Option<u32> {
+    let hex: u32 = 0
+    let digits: u64 = 0
+    let good = true
+    for c in name {
+        if c == ',' && digits == 4 { continue }
+        let v: u32 = 99
+        if c >= '0' && c <= '9' { v = (c - '0').to_u32() }
+        if c >= 'a' && c <= 'f' { v = (c - 'a').to_u32() + 10 }
+        if c >= 'A' && c <= 'F' { v = (c - 'A').to_u32() + 10 }
+        if v == 99 || digits == 8 {
+            good = false
+            break
+        }
+        hex = (hex << 4) | v
+        digits += 1
+    }
+    if good && digits == 8 { return .Some(hex) }
+    let t = DICT
+    let n = name.len()
+    if n == 0 { return .None }
+    let i: u64 = 0
+    while i < t.len() {
+        if t[i + 10] == name[0] && i + 10 + n < t.len() && t[i + 10 + n] == '\n' && t[i + 10..i + 10 + n].eq(name) { return .Some(hex8(t, i)) }
+        while t[i] != '\n' { i += 1 }
+        i += 1
+    }
+    .None
+}

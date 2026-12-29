@@ -1,0 +1,99 @@
+namespace bloodicom
+
+// Overlays: one-bit drawings (marks, text) that the file keeps apart from the picture, groups 6000 to 601E.
+
+@derive(Copy)
+pub struct Overlay {
+    pub group: u32
+    pub w: u64
+    pub h: u64
+    /// First pixel of the overlay in the picture, may be negative.
+    pub x: i64
+    pub y: i64
+    /// Which bit of the pixel word holds it, for old files that hide overlays there. -1: its own data.
+    pub bit: i64
+    pub at: u64
+    pub len: u64
+    pub frames: u64
+    pub first: u64
+    /// Belongs to its own frames only. Otherwise it lies over every frame.
+    pub own: bool
+    /// Stored as 16-bit words, which matters in big endian files.
+    pub word: bool = false
+}
+
+pub fn Doc.overlays(doc: Doc, d: [u8], f: Info) -> Vec<Overlay> {
+    let out: Vec<Overlay> = []
+    for k in 0..16u32 {
+        let g = 0x6000_0000 + k * 0x2_0000
+        let h = doc.us(d, g + 0x10, 0).to_u64()
+        let w = doc.us(d, g + 0x11, 0).to_u64()
+        if w == 0 || h == 0 { continue }
+        let y: i64 = 1
+        let x: i64 = 1
+        if doc.find(g + 0x50) is .Some(e) {
+            y = (doc.number(d, e, 0) ?? 1.0).to_i64()
+            x = (doc.number(d, e, 1) ?? 1.0).to_i64()
+        }
+        let o = Overlay {
+            group: g >> 16, w, h, x: x - 1, y: y - 1, bit: -1, at: 0, len: 0,
+            frames: std.num.max(doc.ds(d, g + 0x15, 0, 1.0), 1.0).to_u64(),
+            first: std.num.max(doc.us(d, g + 0x51, 1), 1).to_u64() - 1,
+            own: doc.find(g + 0x51).is_some(),
+        }
+        if doc.find(g + 0x3000) is .Some(e) {
+            o.at = e.at
+            o.len = e.len
+            o.word = e.vr == OW
+            out.push(o)
+        } else {
+            let b = doc.us(d, g + 0x102, 0).to_i64()
+            let hidden = b > f.store.high.to_i64() || b < f.store.high.to_i64() + 1 - f.store.stored.to_i64()
+            if doc.codec is .Raw && !doc.encapsulated && f.store.alloc == 16 && f.src == 1 && b < 16 && hidden && w == f.w && h == f.h {
+                o.bit = b
+                out.push(o)
+            }
+        }
+    }
+    out
+}
+
+/// Mark in `out` (w * h bytes) every pixel that an overlay covers on this frame. Returns how many.
+pub fn overlay_mask(d: [u8], doc: Doc, frame: u64, mut out: [u8]) -> u64 fails { Bad } {
+    let f = doc.info(d)?
+    if out.len() != f.w * f.h { fail .BufferTooSmall }
+    let count: u64 = 0
+    for o in doc.overlays(d, f) {
+        let own = o.own || o.frames > 1
+        if own && frame < o.first { continue }
+        let k = if own { frame - o.first } else { 0 }
+        if k >= o.frames { continue }
+        for y in 0..o.h {
+            let py = y.to_i64() + o.y
+            if o.bit < 0 && (k * o.w * o.h + y * o.w) / 8 > o.len { break }
+            if py < 0 { continue }
+            if py >= f.h.to_i64() { break }
+            for x in 0..o.w {
+                let px = x.to_i64() + o.x
+                if px < 0 { continue }
+                if px >= f.w.to_i64() { break }
+                let i = y * o.w + x
+                let on = false
+                if o.bit >= 0 {
+                    let v = u16_at(d, doc.pix_at + 2 * (frame * o.w * o.h + i), doc.pix_big)
+                    on = ((v >> o.bit.to_u32()) & 1) == 1
+                } else {
+                    let b = k * o.w * o.h + i
+                    let at = if doc.big && o.word { (b / 8) ^ 1 } else { b / 8 }
+                    if at < o.len && o.at + at < d.len() { on = ((d[o.at + at] >> (b & 7).to_u8()) & 1) == 1 }
+                }
+                let to = py.to_u64() * f.w + px.to_u64()
+                if on && out[to] == 0 {
+                    out[to] = 1
+                    count += 1
+                }
+            }
+        }
+    }
+    count
+}

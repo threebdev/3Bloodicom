@@ -1,0 +1,15 @@
+# The races
+
+Needs Node, a Chromium (`npm i @sparticuz/chromium puppeteer-core esbuild events url @cornerstonejs/core@5.29.8
+@cornerstonejs/dicom-image-loader@5.29.8`), and for the old engine `cornerstone-core@2.6.1 dicom-parser@1.8.9
+cornerstone-wado-image-loader@3.3.1`.
+
+Make a folder `site` beside these scripts: `old.html`, `us.html`, `old/` (the old engine's minified files), `us/` (this
+project's `js/dist`), `race/` (single X-rays), `rct/` and `rjls/` (one CT series, plain and as JPEG-LS). Then
+`node build-cs.mjs`, `node race.mjs out.jsonl xray 5`, `node race.mjs out.jsonl ct 4`. Run nothing else meanwhile.
+
+The files used: RG1, RG3 and MG1 of the NEMA WG04 compression samples (in pydicom-data), and series
+1.3.6.1.4.1.14519.5.2.1.326504805450702609752105614289014358688 of Pediatric-CT-SEG (The Cancer Imaging Archive, CC BY 4.0).
+`xray-29-dec.jsonl` (10 runs) and `ct-29-dec.jsonl` (8 runs) hold every run of 29 December 2026, on the version whose files are in `js/dist`. `node planes.mjs`
+moves three planes with the same number of points for both; its runs are in `planes-29-dec.txt`. `CHROME=/path/to/browser` takes an installed browser, `CORES=0` keeps it to one core.
+`node race.mjs xray-29-dec.jsonl sum` gives the middle values.

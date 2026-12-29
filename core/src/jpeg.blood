@@ -1,0 +1,368 @@
+namespace bloodicom
+
+// Lossy JPEG, sequential Huffman, 8 or 12 bits (DICOM processes 1, 2 and 4).
+// The inverse DCT is the usual accurate integer one, so results line up with the IJG library.
+
+const ZIG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55,
+    62, 63,
+]
+
+@inline(always)
+@overflow(wrap)
+priv fn idct1(mut t: [i64; 64], o: u64, s: u64, shift: i64) {
+    let i = o & 63
+    let a0 = t[i]
+    let a1 = t[(i + s) & 63]
+    let a2 = t[(i + 2 * s) & 63]
+    let a3 = t[(i + 3 * s) & 63]
+    let a4 = t[(i + 4 * s) & 63]
+    let a5 = t[(i + 5 * s) & 63]
+    let a6 = t[(i + 6 * s) & 63]
+    let a7 = t[(i + 7 * s) & 63]
+    let z1 = (a2 + a6) * 4433
+    let t2 = z1 - a6 * 15137
+    let t3 = z1 + a2 * 6270
+    let t0 = (a0 + a4) << 13
+    let t1 = (a0 - a4) << 13
+    let t10 = t0 + t3
+    let t13 = t0 - t3
+    let t11 = t1 + t2
+    let t12 = t1 - t2
+    let y1 = a7 + a1
+    let y2 = a5 + a3
+    let y3 = a7 + a3
+    let y4 = a5 + a1
+    let y5 = (y3 + y4) * 9633
+    let b0 = a7 * 2446
+    let b1 = a5 * 16819
+    let b2 = a3 * 25172
+    let b3 = a1 * 12299
+    y1 = 0 - y1 * 7373
+    y2 = 0 - y2 * 20995
+    y3 = y5 - y3 * 16069
+    y4 = y5 - y4 * 3196
+    b0 += y1 + y3
+    b1 += y2 + y4
+    b2 += y2 + y3
+    b3 += y1 + y4
+    let r = 1i64 << (shift - 1)
+    t[i] = (t10 + b3 + r) >> shift
+    t[(i + 7 * s) & 63] = (t10 - b3 + r) >> shift
+    t[(i + s) & 63] = (t11 + b2 + r) >> shift
+    t[(i + 6 * s) & 63] = (t11 - b2 + r) >> shift
+    t[(i + 2 * s) & 63] = (t12 + b1 + r) >> shift
+    t[(i + 5 * s) & 63] = (t12 - b1 + r) >> shift
+    t[(i + 3 * s) & 63] = (t13 + b0 + r) >> shift
+    t[(i + 4 * s) & 63] = (t13 - b0 + r) >> shift
+}
+
+/// Inverse DCT of one block. `prec` picks the guard bits (2 for 8-bit, 1 for 12-bit).
+priv fn idct(mut t: [i64; 64], prec: u64) {
+    let p1: i64 = if prec <= 8 { 2 } else { 1 }
+    for i in 0..8u64 { idct1(mut t, i, 8, 13 - p1) }
+    for i in 0..8u64 { idct1(mut t, 8 * i, 1, 13 + p1 + 3) }
+}
+
+/// Decode to interleaved samples. Three-component YCbCr becomes RGB when `rgb` asks for it.
+pub fn jpeg(d: [u8], w: u64, h: u64, nc: u64, rgb: bool, mut out: [u16]) fails { Bad } {
+    if out.len() < w * h * nc { fail .BufferTooSmall }
+    let dc: Vec<Huff> = []
+    let ac: Vec<Huff> = []
+    for _ in 0..4u64 {
+        dc.push(Huff.empty())
+        ac.push(Huff.empty())
+    }
+    let qt: Vec<[i64; 64]> = []
+    for _ in 0..4u64 { qt.push([1i64; 64]) }
+    let f = JFrame.empty()
+    let adobe: i64 = -1
+    let jfif = false
+    let low = Low { px: [], at: [0u64; 4], w: [0u64; 4], h: [0u64; 4], sx: [1u64; 4], sy: [1u64; 4] }
+    let done: u64 = 0
+    let at: u64 = 0
+    while at + 4 <= d.len() {
+        if d[at] != 0xFF || d[at + 1] == 0xFF || d[at + 1] == 0 {
+            at += 1
+            continue
+        }
+        let m = d[at + 1]
+        if m == 0xD8 || m == 1 || (m >= 0xD0 && m <= 0xD7) {
+            at += 2
+            continue
+        }
+        if m == 0xD9 { fail .Truncated }
+        let len = u16_at(d, at + 2, true).to_u64()
+        if len < 2 || at + 2 + len > d.len() { fail .Truncated }
+        let body = at + 4
+        let end = at + 2 + len
+        if m == 0xDB {
+            let p = body
+            while p < end {
+                let wide = (d[p] >> 4) != 0
+                let id = (d[p] & 15).to_u64()
+                let need: u64 = if wide { 128 } else { 64 }
+                if id > 3 || p + 1 + need > end { fail .BadCodec }
+                let q = [0i64; 64]
+                for i in 0..64u64 {
+                    q[ZIG[i].to_u64() & 63] = if wide { u16_at(d, p + 1 + 2 * i, true).to_i64() } else { d[p + 1 + i].to_i64() }
+                }
+                qt[id] = q
+                p += 1 + need
+            }
+        } else if m == 0xC4 {
+            let p = body
+            while p < end {
+                let id = (d[p] & 15).to_u64()
+                if id > 3 { fail .BadCodec }
+                let is_ac = (d[p] >> 4) != 0
+                p += 1 + if is_ac { Huff.read(mut ac[id], d, p + 1, end)? } else { Huff.read(mut dc[id], d, p + 1, end)? }
+            }
+        } else if m == 0xC0 || m == 0xC1 {
+            f.read(d, body, len - 2, 1)?
+            if f.w != w || f.h != h || f.nc != nc { fail .BadSize }
+            if f.prec != 8 && f.prec != 12 { fail .UnsupportedCodec }
+            low = Low.plan(f)
+        } else if (m >= 0xC2 && m <= 0xCF) && m != 0xC8 && m != 0xCC {
+            fail .UnsupportedCodec
+        } else if m == 0xE0 && len >= 7 && d[body..body + 4].eq(b"JFIF") {
+            jfif = true
+        } else if m == 0xEE && len >= 14 && d[body..body + 5].eq(b"Adobe") {
+            adobe = d[body + 11].to_i64()
+        } else if m == 0xDD {
+            f.ri = u16_at(d, body, true).to_u64()
+        } else if m == 0xDA {
+            if f.sof == 0 { fail .BadCodec }
+            let ns = d[body].to_u64()
+            if ns == 0 || ns > 4 || len < 6 + 2 * ns { fail .BadCodec }
+            if ns != nc && ns != 1 { fail .UnsupportedCodec }
+            let idx = [0u64; 4]
+            let td = [0u64; 4]
+            let ta = [0u64; 4]
+            for i in 0..ns {
+                let id = d[body + 1 + 2 * i]
+                let k: u64 = 0
+                while k < nc && f.ids[k] != id { k += 1 }
+                if k >= nc { fail .BadCodec }
+                idx[i] = k
+                td[i] = (d[body + 2 + 2 * i] >> 4).to_u64()
+                ta[i] = (d[body + 2 + 2 * i] & 15).to_u64()
+                if td[i] > 3 || ta[i] > 3 || !dc[td[i]].ready || !ac[ta[i]].ready { fail .BadCodec }
+            }
+            at = scan(d, end, f, ns, idx, td, ta, dc, ac, qt, mut low, mut out)?
+            done += ns
+            if done >= nc {
+                for c in 0..nc { low.raise(f, c, mut out) }
+                // The stream knows better than a header that says RGB: a JFIF file, or one that Adobe's mark calls YCbCr, is.
+                let mixed = rgb || adobe == 1 || (jfif && adobe < 0)
+                if nc == 3 && mixed && adobe != 0 && !(f.ids[0] == 'R' && f.ids[1] == 'G') {
+                    ycc_to_rgb((1i64 << f.prec.to_i64()) - 1, mut out[0..w * h * 3])
+                }
+                return
+            }
+            continue
+        }
+        at = end
+    }
+    fail .Truncated
+}
+
+priv fn scan(d: [u8], from: u64, f: JFrame, ns: u64, idx: [u64; 4], td: [u64; 4], ta: [u64; 4], dc: Vec<Huff>, ac: Vec<Huff>, qt: Vec<[i64; 64]>, mut low: Low, mut out: [u16]) -> u64 fails { Bad } {
+    let hmax: u64 = 1
+    let vmax: u64 = 1
+    for i in 0..f.nc {
+        hmax = std.num.max(hmax, f.hs[i])
+        vmax = std.num.max(vmax, f.vs[i])
+    }
+    for i in 0..f.nc { if hmax % f.hs[i] != 0 || vmax % f.vs[i] != 0 { fail .UnsupportedCodec } }
+    // A one-component scan is not interleaved: its blocks simply run left to right.
+    let single = ns == 1
+    let c0 = idx[0]
+    let sx0 = hmax / f.hs[c0]
+    let sy0 = vmax / f.vs[c0]
+    let mw = if single { 8 * sx0 } else { 8 * hmax }
+    let mh = if single { 8 * sy0 } else { 8 * vmax }
+    let mx = (f.w + mw - 1) / mw
+    let my = (f.h + mh - 1) / mh
+    let b = Bits.new(from)
+    let prev = [0i64; 4]
+    let half = 1i64 << (f.prec - 1).to_i64()
+    let top = 2 * half - 1
+    let left = f.ri
+    for y in 0..my {
+        for x in 0..mx {
+            if f.ri > 0 {
+                if left == 0 {
+                    b.restart(d)?
+                    prev = [0i64; 4]
+                    left = f.ri
+                }
+                left -= 1
+            }
+            for i in 0..ns {
+                let c = idx[i]
+                let bh = if single { 1u64 } else { f.hs[c] }
+                let bv = if single { 1u64 } else { f.vs[c] }
+                let sx = hmax / f.hs[c]
+                let sy = vmax / f.vs[c]
+                for v in 0..bv {
+                    for u in 0..bh {
+                        let t = [0i64; 64]
+                        let flat = block(dc[td[i]], ac[ta[i]], qt[f.tq[c]], mut b, d, mut prev[c], mut t)
+                        if flat {
+                            // Only the average is present; the full transform gives this same constant.
+                            let p1: i64 = if f.prec <= 8 { 2 } else { 1 }
+                            let k = ((t[0] << p1) + (1i64 << (p1 + 2))) >> (p1 + 3)
+                            for q in 0..64u64 { t[q] = k }
+                        } else {
+                            idct(mut t, f.prec)
+                        }
+                        if low.w[c] > 0 {
+                            low.put(t, c, (x * bh + u) * 8, (y * bv + v) * 8, half, top)
+                        } else {
+                            put(t, f, c, x * mw + u * 8 * sx, y * mh + v * 8 * sy, sx, sy, half, top, mut out)
+                        }
+                    }
+                }
+            }
+        }
+        if b.overrun() { fail .Truncated }
+        if b.bad_codes() > 64 { fail .BadCodec }
+    }
+    b.at
+}
+
+/// Read one block of coefficients, dequantised into natural order. True if only DC is there.
+@inline(always)
+priv fn block(dc: Huff, ac: Huff, q: [i64; 64], mut b: Bits, d: [u8], mut prev: i64, mut t: [i64; 64]) -> bool {
+    if b.bc < 40 { b.refill(d) }
+    let s = (dc.symbol(mut b) & 31).to_u64()
+    if s > 0 && s <= 16 {
+        if b.bc < 24 { b.refill(d) }
+        prev += extend(b.take(s), s).to_i64()
+        prev = std.num.clamp(prev, -1_000_000, 1_000_000)
+    }
+    t[0] = prev * q[0]
+    let k: u64 = 1
+    let flat = true
+    while k < 64 {
+        if b.bc < 40 { b.refill(d) }
+        let rs = ac.symbol(mut b)
+        let r = ((rs >> 4) & 15).to_u64()
+        let z = (rs & 15).to_u64()
+        if z == 0 {
+            if r != 15 { break }
+            k += 16
+            continue
+        }
+        k += r
+        if k > 63 { break }
+        let v = extend(b.take(z), z).to_i64()
+        let n = ZIG[k].to_u64() & 63
+        t[n] = v * q[n]
+        flat = false
+        k += 1
+    }
+    flat
+}
+
+@inline(always)
+priv fn put(t: [i64; 64], f: JFrame, c: u64, x0: u64, y0: u64, sx: u64, sy: u64, half: i64, top: i64, mut out: [u16]) {
+    let nc = f.nc
+    let xe = std.num.min(8 * sx, if f.w > x0 { f.w - x0 } else { 0 })
+    let ye = std.num.min(8 * sy, if f.h > y0 { f.h - y0 } else { 0 })
+    for y in 0..ye {
+        let o = (y0 + y) * f.w * nc + x0 * nc + c
+        let r = (y / sy) * 8
+        for x in 0..xe {
+            let v = std.num.clamp(t[(r + x / sx) & 63] + half, 0, top)
+            out[o + x * nc] = v.to_u16()
+        }
+    }
+}
+
+/// Colour planes stored at half width (and height): kept small until the end, then raised smoothly.
+struct Low {
+    px: Vec<u16>
+    at: [u64; 4]
+    w: [u64; 4]
+    h: [u64; 4]
+    sx: [u64; 4]
+    sy: [u64; 4]
+}
+
+/// Only 2:1 across, with 1:1 or 2:1 down, is raised smoothly; `w` stays 0 for every other plane.
+priv fn Low.plan(f: JFrame) -> Low {
+    let l = Low { px: [], at: [0u64; 4], w: [0u64; 4], h: [0u64; 4], sx: [1u64; 4], sy: [1u64; 4] }
+    let hmax: u64 = 1
+    let vmax: u64 = 1
+    for i in 0..f.nc {
+        hmax = std.num.max(hmax, f.hs[i])
+        vmax = std.num.max(vmax, f.vs[i])
+    }
+    let total: u64 = 0
+    for c in 0..f.nc {
+        if hmax != 2 * f.hs[c] || (vmax != f.vs[c] && vmax != 2 * f.vs[c]) { continue }
+        l.sx[c] = 2
+        l.sy[c] = vmax / f.vs[c]
+        l.w[c] = (f.w * f.hs[c] + hmax - 1) / hmax
+        l.h[c] = (f.h * f.vs[c] + vmax - 1) / vmax
+        l.at[c] = total
+        total += l.w[c] * l.h[c]
+    }
+    l.px = Vec.filled<u16>(total, 0)
+    l
+}
+
+priv fn Low.put(mut l: Low, t: [i64; 64], c: u64, x0: u64, y0: u64, half: i64, top: i64) {
+    for y in y0..std.num.min(y0 + 8, l.h[c]) {
+        for x in x0..std.num.min(x0 + 8, l.w[c]) {
+            l.px[l.at[c] + y * l.w[c] + x] = std.num.clamp(t[((y & 7) * 8 + (x & 7)) & 63] + half, 0, top).to_u16()
+        }
+    }
+}
+
+/// Raise a small plane with the triangle filter the IJG library uses: each new value is 3/4 of the nearest
+/// stored one and 1/4 of the next, in each direction.
+priv fn Low.raise(l: Low, f: JFrame, c: u64, mut out: [u16]) {
+    let w = l.w[c]
+    if w == 0 { return }
+    let two = l.sy[c] == 2
+    for y in 0..f.h {
+        let r = if two { y / 2 } else { y }
+        let near = l.at[c] + r * w
+        let other = near
+        if two {
+            if (y & 1) == 0 { if r > 0 { other = near - w } } else { if r + 1 < l.h[c] { other = near + w } }
+        }
+        let o = y * f.w * f.nc + c
+        let was: u32 = 0
+        for x in 0..w {
+            // Sums are in sixteenths for the two-way filter, in quarters for the one-way one.
+            let v = if two { 3 * l.px[near + x].to_u32() + l.px[other + x].to_u32() } else { l.px[near + x].to_u32() }
+            let j = if x + 1 < w { x + 1 } else { x }
+            let next = if two { 3 * l.px[near + j].to_u32() + l.px[other + j].to_u32() } else { l.px[near + j].to_u32() }
+            if x == 0 { was = v }
+            let a = if two { (3 * v + was + 8) >> 4 } else { (3 * v + was + 1) >> 2 }
+            let b = if two { (3 * v + next + 7) >> 4 } else { (3 * v + next + 2) >> 2 }
+            out[o + 2 * x * f.nc] = a.to_u16()
+            if 2 * x + 1 < f.w { out[o + (2 * x + 1) * f.nc] = b.to_u16() }
+            was = v
+        }
+    }
+}
+
+/// Full-range YCbCr to RGB, in place on interleaved triples.
+pub fn ycc_to_rgb(top: i64, mut px: [u16]) {
+    let half = (top + 1) / 2
+    let n = px.len() / 3
+    for i in 0..n {
+        let y = px[3 * i].to_i64()
+        let cb = px[3 * i + 1].to_i64() - half
+        let cr = px[3 * i + 2].to_i64() - half
+        px[3 * i] = std.num.clamp(y + ((91881 * cr + 32768) >> 16), 0, top).to_u16()
+        px[3 * i + 1] = std.num.clamp(y + ((0 - 22554 * cb - 46802 * cr + 32768) >> 16), 0, top).to_u16()
+        px[3 * i + 2] = std.num.clamp(y + ((116130 * cb + 32768) >> 16), 0, top).to_u16()
+    }
+}

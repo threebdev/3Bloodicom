@@ -1,0 +1,23 @@
+name: Wrong picture, length or side
+description: Something is shown wrongly. These come first.
+labels: [wrong-picture]
+body:
+  - type: markdown
+    attributes: { value: "**Never attach a patient's file or a screenshot with a name on it.** Issues are public for ever. A public sample, or a file made by `js/test/samples.mjs`, helps most." }
+  - type: textarea
+    id: what
+    attributes: { label: What is shown, and what should be shown, description: "Say which program shows it rightly, if you compared." }
+    validations: { required: true }
+  - type: textarea
+    id: file
+    attributes: { label: About the file, description: "Modality, compression (Details > Stored), size, one or many frames, scanner maker. No names, numbers or dates of a patient." }
+    validations: { required: true }
+  - type: input
+    id: where
+    attributes: { label: Version and browser, placeholder: "0.1.0, Firefox 150 on Windows" }
+    validations: { required: true }
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Privacy
+      options: [{ label: "There is no patient information in this issue.", required: true }]

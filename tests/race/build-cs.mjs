@@ -1,0 +1,6 @@
+import { build } from 'esbuild'; import fs from 'fs'; import path from 'path'; import { createRequire } from 'module'; const req = createRequire(import.meta.url);
+const out = 'site/cs', L = path.resolve('node_modules/@cornerstonejs/dicom-image-loader/dist/esm'); fs.mkdirSync(out, { recursive: true });
+const plug = { name: 'w', setup(b) { b.onLoad({ filter: /decoders\/decode.*\.js$/ }, a => { let s = fs.readFileSync(a.path, 'utf8'); s = s.replace(/new URL\('(@cornerstonejs\/[^']+)', import\.meta\.url\)/g, (_, m) => { const f = req.resolve(m), n = path.basename(f); fs.copyFileSync(f, path.join(out, n)); return `new URL('./${n}', import.meta.url)`; }); return { contents: s, loader: 'js' }; }); } };
+const o = { bundle: true, format: 'esm', minify: true, outdir: out, plugins: [plug], logLevel: 'error', external: ['fs', 'path'], define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' } };
+await build({ ...o, entryPoints: { app: 'cs.src.js' } }); await build({ ...o, entryPoints: { decodeImageFrameWorker: path.join(L, 'decodeImageFrameWorker.js') } });
+fs.writeFileSync('site/cs.html', '<!DOCTYPE html><meta charset=utf-8><style>html,body{margin:0;height:100%}#v{width:100%;height:100%}.t{width:400px;height:400px}</style><div id=v></div><script type=module src=cs/app.js></script>');

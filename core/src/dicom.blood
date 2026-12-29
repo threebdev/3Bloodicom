@@ -1,0 +1,517 @@
+namespace bloodicom
+
+// DICOM file reading: header walk, transfer syntax, attribute look-up.
+// Nothing here copies pixels. Every read is bounds-checked and every limit is explicit,
+// because the file may be damaged or hostile.
+
+@derive(Copy, Eq, Show)
+pub enum Bad {
+    NotDicom
+    Truncated
+    TooDeep
+    TooManyElements
+    NoPixels
+    BadSize
+    BadCodec
+    UnsupportedCodec
+    UnsupportedPixels
+    FrameOutOfRange
+    BufferTooSmall
+    NoSuchTag
+    BadValue
+    LockedTag
+    NotAllowed
+    NoSeries
+    Letters
+    /// Something sits in spare bits of compressed pixels.
+    Hidden
+}
+
+/// Transfer syntaxes, by what the pixel decoder has to do.
+@derive(Copy, Eq, Show)
+pub enum Codec {
+    Raw
+    Rle
+    Jpeg
+    JpegLossless
+    JpegLs
+    Jpeg2000
+    Unknown
+}
+
+/// One element of the header. `depth` 0 is the main data set; sequence items sit at odd depths.
+@derive(Copy)
+pub struct El {
+    pub tag: u32
+    pub vr: u32
+    pub depth: u32
+    pub at: u64
+    pub len: u64
+}
+
+pub const MAX_ELEMENTS: u64 = 4_000_000
+pub const MAX_DEPTH: u32 = 32
+pub const MAX_SIDE: u64 = 32_768
+pub const MAX_PIXELS: u64 = 134_217_728
+
+pub struct Doc {
+    pub els: Vec<El>
+    pub frags: Vec<El>
+    pub codec: Codec = .Raw
+    pub explicit: bool = true
+    pub big: bool = false
+    pub pix_big: bool = false
+    pub deflated: bool = false
+    pub ds_at: u64 = 0
+    pub pix_at: u64 = 0
+    pub pix_len: u64 = 0
+    pub has_pixels: bool = false
+    pub encapsulated: bool = false
+    pub truncated: bool = false
+    pub signed: bool = false
+    /// Some elements of an explicit file do not say their kind.
+    pub loose: bool = false
+    /// A stretch of the file that is known to hold no more ends of sequences.
+    pub bare_from: u64 = 0
+    pub bare_to: u64 = 0
+    /// Where in `els` the top-level elements stand.
+    pub tops: Vec<u64> = []
+    pub syntax: El = El { tag: 0, vr: 0, depth: 0, at: 0, len: 0 }
+}
+
+@inline
+pub fn u16_at(d: [u8], at: u64, big: bool) -> u32 {
+    if at + 2 > d.len() { return 0 }
+    let a = d[at].to_u32()
+    let b = d[at + 1].to_u32()
+    if big { (a << 8) | b } else { (b << 8) | a }
+}
+
+@inline
+pub fn u32_at(d: [u8], at: u64, big: bool) -> u32 {
+    let lo = u16_at(d, at, big)
+    let hi = u16_at(d, at + 2, big)
+    if big { (lo << 16) | hi } else { (hi << 16) | lo }
+}
+
+@inline
+pub fn vr(a: u8, b: u8) -> u32 { (a.to_u32() << 8) | b.to_u32() }
+
+pub const SQ: u32 = 0x5351
+pub const UN: u32 = 0x554E
+pub const OB: u32 = 0x4F42
+pub const OW: u32 = 0x4F57
+pub const PIXEL_DATA: u32 = 0x7FE0_0010
+pub const ITEM: u32 = 0xFFFE_E000
+pub const ITEM_END: u32 = 0xFFFE_E00D
+pub const SEQ_END: u32 = 0xFFFE_E0DD
+pub const UNDEF: u32 = 0xFFFF_FFFF
+
+/// VRs whose explicit form has two reserved bytes and a 32-bit length.
+fn long_vr(v: u32) -> bool {
+    v == vr('O', 'B') || v == vr('O', 'W') || v == vr('O', 'F') || v == vr('O', 'D') || v == vr('O', 'L')
+        || v == vr('O', 'V') || v == SQ || v == UN || v == vr('U', 'C') || v == vr('U', 'R') || v == vr('U', 'T')
+        || v == vr('S', 'V') || v == vr('U', 'V')
+}
+
+fn is_vr(d: [u8], at: u64) -> bool {
+    if at + 2 > d.len() { return false }
+    let a = d[at]
+    let b = d[at + 1]
+    a >= 'A' && a <= 'Z' && b >= 'A' && b <= 'Z'
+}
+
+/// Implicit files carry no VRs, so they come from the dictionary (0 when the tag is private or unknown).
+priv fn implicit_vr(tag: u32) -> u32 {
+    if tag == PIXEL_DATA { return OW }
+    vr_of(tag)
+}
+
+struct Head {
+    tag: u32
+    vr: u32
+    len: u32
+    body: u64
+    /// The kind of value does not stand in the file.
+    bare: bool = false
+}
+
+fn head(d: [u8], at: u64, explicit: bool, big: bool) -> Head fails { Bad } {
+    if at + 8 > d.len() { fail .Truncated }
+    let tag = (u16_at(d, at, big) << 16) | u16_at(d, at + 2, big)
+    if (tag >> 16) == 0xFFFE {
+        return Head { tag, vr: 0, len: u32_at(d, at + 4, big), body: at + 8 }
+    }
+    // Some writers slip implicit elements into explicit files; believe the bytes.
+    if explicit && is_vr(d, at + 4) {
+        let v = (d[at + 4].to_u32() << 8) | d[at + 5].to_u32()
+        if long_vr(v) {
+            if at + 12 > d.len() { fail .Truncated }
+            return Head { tag, vr: v, len: u32_at(d, at + 8, big), body: at + 12 }
+        }
+        return Head { tag, vr: v, len: u16_at(d, at + 6, big), body: at + 8 }
+    }
+    Head { tag, vr: implicit_vr(tag), len: u32_at(d, at + 4, big), body: at + 8, bare: true }
+}
+
+/// Encapsulated pixel data: note where each fragment lies. The first item is the offset table.
+priv fn walk_fragments(d: [u8], from: u64, mut doc: Doc) -> u64 fails { Bad } {
+    let at = from
+    while at + 8 <= d.len() {
+        let h = head(d, at, doc.explicit, doc.big)?
+        if h.tag == SEQ_END { return h.body }
+        if h.tag != ITEM { break }
+        let len = h.len.to_u64()
+        let room = d.len() - h.body
+        let take = std.num.min(len, room)
+        if take < len { doc.truncated = true }
+        if doc.frags.len() >= MAX_ELEMENTS { fail .TooManyElements }
+        doc.frags.push(El { tag: ITEM, vr: 0, depth: 1, at: h.body, len: take })
+        at = h.body + take
+    }
+    doc.truncated = true
+    at
+}
+
+/// Where a run of fragments ends (after its delimiter).
+fn skip_fragments(d: [u8], from: u64, to: u64, big: bool) -> u64 fails { Bad } {
+    let at = from
+    while at + 8 <= to {
+        let h = head(d, at, true, big)?
+        if h.tag == SEQ_END { return h.body }
+        if h.tag != ITEM || h.body + h.len.to_u64() > to { fail .Truncated }
+        at = h.body + h.len.to_u64()
+    }
+    fail .Truncated
+}
+
+/// Walk elements from `from` to `to`. Returns where it stopped.
+priv fn walk(d: [u8], from: u64, to: u64, depth: u32, explicit: bool, open: bool, mut doc: Doc) -> u64 fails { Bad } {
+    if depth > MAX_DEPTH { fail .TooDeep }
+    let at = from
+    while at + 8 <= to {
+        let h = head(d, at, explicit, doc.big)?
+        if h.tag == ITEM_END || h.tag == SEQ_END {
+            if open { return h.body }
+            at = h.body
+            continue
+        }
+        if doc.els.len() >= MAX_ELEMENTS { fail .TooManyElements }
+        if explicit && h.bare { doc.loose = true }
+        if h.tag == PIXEL_DATA && depth == 0 && !doc.has_pixels {
+            doc.has_pixels = true
+            doc.pix_at = h.body
+            if h.len == UNDEF {
+                doc.encapsulated = true
+                doc.els.push(El { tag: h.tag, vr: h.vr, depth, at: h.body, len: 0 })
+                return walk_fragments(d, h.body, mut doc)?
+            }
+            // Fragments with a stated total length: not allowed, but written by some.
+            if !(doc.codec is .Raw) && h.len >= 16 && u32_at(d, h.body, false) == 0xE000_FFFE {
+                doc.encapsulated = true
+                doc.els.push(El { tag: h.tag, vr: h.vr, depth, at: h.body, len: 0 })
+                let was = doc.truncated
+                let end = walk_fragments(d[0..std.num.min(d.len(), h.body + h.len.to_u64())], h.body, mut doc)?
+                doc.truncated = was || h.body + h.len.to_u64() > d.len()
+                return end
+            }
+            let len = h.len.to_u64()
+            let room = d.len() - h.body
+            if len > room { doc.truncated = true }
+            doc.pix_len = std.num.min(len, room)
+            doc.els.push(El { tag: h.tag, vr: h.vr, depth, at: h.body, len: doc.pix_len })
+            return h.body + doc.pix_len
+        }
+        let v = h.vr
+        if v == XS { v = if doc.signed { vr('S', 'S') } else { vr('U', 'S') } }
+        // A known sequence written as UN holds implicit little endian items (PS3.5, 6.2.2).
+        let hidden = v == UN && h.len != UNDEF && h.len >= 8 && vr_of(h.tag) == SQ && u32_at(d, h.body, false) == 0xE000_FFFE
+        if h.tag == PIXEL_DATA && h.len == UNDEF {
+            // A compressed icon inside a sequence: step over its fragments.
+            doc.els.push(El { tag: h.tag, vr: v, depth, at: h.body, len: 0 })
+            at = skip_fragments(d, h.body, to, doc.big)?
+            continue
+        }
+        if h.len == UNDEF || v == SQ || hidden {
+            let stop = if h.len == UNDEF { to } else { std.num.min(h.body + h.len.to_u64(), to) }
+            doc.els.push(El { tag: h.tag, vr: SQ, depth, at: h.body, len: stop - std.num.min(h.body, stop) })
+            // UN with undefined length holds implicit little endian items.
+            let inner = explicit && h.vr != UN
+            at = walk_items(d, h.body, stop, depth + 1, inner, h.len == UNDEF, mut doc)?
+            if h.len != UNDEF { at = stop }
+            continue
+        }
+        let len = h.len.to_u64()
+        if h.body + len > to {
+            // A header value that runs past the end: stop here, keep what is good.
+            doc.truncated = true
+            return to
+        }
+        if h.tag == 0x0028_0103 && len >= 2 { doc.signed = u16_at(d, h.body, doc.big) == 1 }
+        doc.els.push(El { tag: h.tag, vr: v, depth, at: h.body, len })
+        at = h.body + len
+    }
+    at
+}
+
+priv fn walk_items(d: [u8], from: u64, to: u64, depth: u32, explicit: bool, open: bool, mut doc: Doc) -> u64 fails { Bad } {
+    if depth > MAX_DEPTH { fail .TooDeep }
+    let at = from
+    while at + 8 <= to {
+        let h = head(d, at, explicit, doc.big)?
+        if h.tag == SEQ_END { return h.body }
+        if h.tag != ITEM {
+            // Not an item: the sequence is over or damaged. Defined length says where to go on; otherwise
+            // look for the delimiter (some private elements hold a bare stream).
+            if open {
+                if at >= doc.bare_from && to <= doc.bare_to { return at }
+                let i = at
+                while i + 8 <= to {
+                    if d[i] == 0xFE && d[i + 1] == 0xFF && d[i + 2] == 0xDD && d[i + 3] == 0xE0 && u32_at(d, i + 4, false) == 0 { return i + 8 }
+                    i += 1
+                }
+                doc.bare_from = at
+                doc.bare_to = to
+                return at
+            }
+            return to
+        }
+        if doc.els.len() >= MAX_ELEMENTS { fail .TooManyElements }
+        doc.els.push(El { tag: ITEM, vr: 0, depth, at: h.body, len: 0 })
+        if h.len == UNDEF {
+            at = walk(d, h.body, to, depth + 1, explicit, true, mut doc)?
+        } else {
+            let stop = std.num.min(h.body + h.len.to_u64(), to)
+            let _ = walk(d, h.body, stop, depth + 1, explicit, false, mut doc)?
+            at = stop
+        }
+    }
+    if open { at } else { to }
+}
+
+/// Value bytes with the padding (spaces, NUL) trimmed.
+pub fn text_of(d: [u8], e: El) -> [u8] {
+    let a = e.at
+    let b = std.num.min(e.at + e.len, d.len())
+    if a >= b { return d[0..0] }
+    while b > a && (d[b - 1] == 0 || d[b - 1] == ' ') { b -= 1 }
+    while a < b && d[a] == ' ' { a += 1 }
+    d[a..b]
+}
+
+priv fn codec_of(uid: [u8]) -> (Codec, bool, bool, bool) {
+    // codec, explicit VR, big endian, deflated
+    if uid.eq(b"1.2.840.10008.1.2") { return (.Raw, false, false, false) }
+    if uid.eq(b"1.2.840.10008.1.2.1") || uid.eq(b"1.2.840.10008.1.2.1.98") { return (.Raw, true, false, false) }
+    if uid.eq(b"1.2.840.10008.1.2.1.99") { return (.Raw, true, false, true) }
+    if uid.eq(b"1.2.840.10008.1.2.2") { return (.Raw, true, true, false) }
+    if uid.eq(b"1.2.840.10008.1.2.5") { return (.Rle, true, false, false) }
+    if uid.eq(b"1.2.840.10008.1.2.4.50") || uid.eq(b"1.2.840.10008.1.2.4.51") { return (.Jpeg, true, false, false) }
+    if uid.eq(b"1.2.840.10008.1.2.4.57") || uid.eq(b"1.2.840.10008.1.2.4.70") { return (.JpegLossless, true, false, false) }
+    if uid.eq(b"1.2.840.10008.1.2.4.80") || uid.eq(b"1.2.840.10008.1.2.4.81") { return (.JpegLs, true, false, false) }
+    if uid.eq(b"1.2.840.10008.1.2.4.90") || uid.eq(b"1.2.840.10008.1.2.4.91") { return (.Jpeg2000, true, false, false) }
+    (.Unknown, true, false, false)
+}
+
+/// Read the header. For a deflated file this stops after the meta group with `deflated` set;
+/// inflate from `ds_at` and call `parse_dataset` on the result.
+pub fn parse(d: [u8]) -> Doc fails { Bad } {
+    let doc = Doc { els: [], frags: [] }
+    if d.len() < 16 { fail .NotDicom }
+    let at: u64 = 0
+    if d.len() >= 140 && d[128..132].eq(b"DICM") {
+        at = 132
+    } else {
+        // No preamble: accept only something that starts like a data set.
+        let g = u16_at(d, 0, false)
+        if g != 2 && g != 8 { fail .NotDicom }
+        if u16_at(d, 2, false) > 0x0100 { fail .NotDicom }
+        let n = if is_vr(d, 4) { u16_at(d, 6, false).to_u64() } else { u32_at(d, 4, false).to_u64() }
+        if n > d.len() { fail .NotDicom }
+    }
+    // The meta group is always explicit little endian.
+    let known = false
+    while at + 8 <= d.len() && u16_at(d, at, false) == 2 {
+        let h = head(d, at, true, false)?
+        let len = h.len.to_u64()
+        if h.len == UNDEF || h.body + len > d.len() { fail .Truncated }
+        let e = El { tag: h.tag, vr: h.vr, depth: 0, at: h.body, len }
+        if h.tag == 0x0002_0010 {
+            let (c, ex, big, defl) = codec_of(text_of(d, e))
+            doc.codec = c
+            doc.explicit = ex
+            doc.big = big
+            doc.pix_big = big
+            doc.deflated = defl
+            doc.syntax = e
+            known = true
+        }
+        doc.els.push(e)
+        at = h.body + len
+    }
+    doc.ds_at = at
+    if !known { doc.explicit = is_vr(d, at + 4) }
+    if doc.deflated {
+        doc.index()
+        return doc
+    }
+    parse_dataset(d, mut doc)?
+    doc
+}
+
+pub fn parse_dataset(d: [u8], mut doc: Doc) fails { Bad } {
+    // Believe the first element's bytes over the declared VR form.
+    let at = doc.ds_at
+    if doc.codec is .Raw && !doc.big {
+        let looks = is_vr(d, at + 4)
+        if looks != doc.explicit { doc.explicit = looks }
+    }
+    let end = walk(d, at, d.len(), 0, doc.explicit, false, mut doc)?
+    if doc.has_pixels && !doc.truncated && end < d.len() {
+        // A few files have more elements behind the pixels. Whatever is wrong there does not spoil the picture.
+        let n = doc.els.len()
+        let good = true
+        let _ = walk(d, end, d.len(), 0, doc.explicit, false, mut doc) catch { _ => {
+            good = false
+            0u64
+        } }
+        if !good || doc.truncated {
+            doc.truncated = false
+            doc.els.truncate(n)
+        }
+    }
+    // Compressed syntaxes with a plain length, or raw syntaxes with fragments, both occur.
+    if doc.has_pixels && !doc.encapsulated && !(doc.codec is .Raw) && !(doc.codec is .Unknown) {
+        doc.codec = .Raw
+    }
+    if doc.frags.len() > 1 { doc.pix_len = 1 }
+    doc.index()
+}
+
+/// Is the beginning `d` of a file of `size` bytes, with the file's last eight bytes `tail`, enough to know what `parse` would say of
+/// all of it? Then nothing between the two has to be read to sort and name a picture. True only when the pixels are all that is left
+/// and end exactly with the file. Anything else, damaged files among them, is for a reading of the whole.
+pub fn enough(d: [u8], tail: [u8], size: u64) -> bool {
+    if size <= d.len() || tail.len() < 8 { return false }
+    let doc = parse(d) catch { _ => { return false } }
+    // A search for the end of a sequence that found none here could find one further on.
+    if doc.deflated || !doc.has_pixels || doc.bare_to > 0 || doc.pix_at + 16 > d.len() { return false }
+    let .Some(e) = doc.find(PIXEL_DATA) else { return false }
+    if !long_vr(e.vr) { return false }
+    let stated = u32_at(d, doc.pix_at - 4, doc.big)
+    if !doc.encapsulated { return stated != UNDEF && doc.pix_at + stated.to_u64() == size }
+    // Compressed: an offset table and one picture in one fragment, whose stated length leads to the end mark.
+    if stated != UNDEF || doc.frags.len() != 2 || std.num.clamp(doc.ds(d, 0x0028_0008, 0, 1.0), 1.0, 1_000_000.0).to_u64() != 1 { return false }
+    let at = doc.frags[1].at
+    at + u32_at(d, at - 4, doc.big).to_u64() + 8 == size && ((u16_at(tail, 0, doc.big) << 16) | u16_at(tail, 2, doc.big)) == SEQ_END
+}
+
+/// Note where the top-level elements stand, so that looking one up in a file with thousands of frames stays quick.
+priv fn Doc.index(mut doc: Doc) {
+    doc.tops = []
+    for i in 0..doc.els.len() { if doc.els[i].depth == 0 { doc.tops.push(i) } }
+}
+
+/// Index of the first element with `tag` in the main data set.
+pub fn Doc.find(doc: Doc, tag: u32) -> Option<El> {
+    if doc.at_top(tag) is .Some(i) { return .Some(doc.els[i]) }
+    .None
+}
+
+/// First element with `tag` inside the first item of the main-level sequence `seq`.
+pub fn Doc.find_in(doc: Doc, seq: u32, tag: u32) -> Option<El> {
+    let on = false
+    let items: u64 = 0
+    for e in doc.els {
+        if e.depth == 0 {
+            if on { return .None }
+            if e.tag == seq { on = true }
+        } else if on {
+            if e.depth == 1 {
+                items += 1
+                if items > 1 { return .None }
+            }
+            if e.depth == 2 && e.tag == tag { return .Some(e) }
+        }
+    }
+    .None
+}
+
+pub fn Doc.us(doc: Doc, d: [u8], tag: u32, other: u32) -> u32 {
+    if doc.find(tag) is .Some(e) {
+        if e.len >= 2 { return u16_at(d, e.at, doc.big) }
+    }
+    other
+}
+
+/// The `n`th backslash-separated number of a decimal string, or `.None`.
+pub fn ds_nth(s: [u8], n: u64) -> Option<f64> {
+    let k: u64 = 0
+    let a: u64 = 0
+    while k < n {
+        while a < s.len() && s[a] != '\\' { a += 1 }
+        if a >= s.len() { return .None }
+        a += 1
+        k += 1
+    }
+    let b = a
+    while b < s.len() && s[b] != '\\' { b += 1 }
+    parse_ds(s[a..b])
+}
+
+/// A plain decimal reader: sign, digits, point, exponent. Rejects anything else.
+pub fn parse_ds(s: [u8]) -> Option<f64> {
+    let i: u64 = 0
+    let n = s.len()
+    while i < n && s[i] == ' ' { i += 1 }
+    while n > i && (s[n - 1] == ' ' || s[n - 1] == 0) { n -= 1 }
+    if i >= n { return .None }
+    let neg = false
+    if s[i] == '-' || s[i] == '+' {
+        neg = s[i] == '-'
+        i += 1
+    }
+    let v = 0.0f64
+    let digits: u64 = 0
+    while i < n && s[i] >= '0' && s[i] <= '9' {
+        v = v * 10.0 + (s[i] - '0').to_f64()
+        i += 1
+        digits += 1
+    }
+    let scale: i64 = 0
+    if i < n && (s[i] == '.' || s[i] == ',') {
+        i += 1
+        while i < n && s[i] >= '0' && s[i] <= '9' {
+            v = v * 10.0 + (s[i] - '0').to_f64()
+            scale -= 1
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 || digits > 300 { return .None }
+    if i < n && (s[i] == 'e' || s[i] == 'E') {
+        i += 1
+        let eneg = false
+        if i < n && (s[i] == '-' || s[i] == '+') {
+            eneg = s[i] == '-'
+            i += 1
+        }
+        let x: i64 = 0
+        while i < n && s[i] >= '0' && s[i] <= '9' {
+            if x < 1000 { x = x * 10 + (s[i] - '0').to_i64() }
+            i += 1
+        }
+        scale += if eneg { 0 - x } else { x }
+    }
+    if i != n { return .None }
+    let p = 1.0f64
+    let m = std.num.min(if scale < 0 { 0 - scale } else { scale }, 400)
+    for _ in 0..m { p = p * 10.0 }
+    v = if scale < 0 { v / p } else { v * p }
+    .Some(if neg { 0.0 - v } else { v })
+}
+
+pub fn Doc.ds(doc: Doc, d: [u8], tag: u32, n: u64, other: f64) -> f64 {
+    if doc.find(tag) is .Some(e) { return ds_nth(text_of(d, e), n) ?? other }
+    other
+}

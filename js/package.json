@@ -1,0 +1,18 @@
+{
+  "name": "3bloodicom",
+  "version": "0.1.0",
+  "license": "MIT AND BSD-3-Clause",
+  "description": "Read, show, measure, convert, edit and de-identify DICOM files in the browser and in Node. One file, no dependencies. Not for diagnosis.",
+  "keywords": ["dicom", "dicom-viewer", "medical-imaging", "radiology", "x-ray", "ct", "mri", "webassembly", "blood"],
+  "homepage": "https://3bloodicom.threeb.dev",
+  "repository": { "type": "git", "url": "git+https://github.com/threebdev/3Bloodicom.git", "directory": "js" },
+  "bugs": "https://github.com/threebdev/3Bloodicom/issues",
+  "author": "ThreeB",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }, "./viewer": { "types": "./dist/viewer.d.ts", "default": "./dist/viewer.js" }, "./package.json": "./package.json" },
+  "files": ["dist", "NOTICE"],
+  "sideEffects": ["./dist/viewer.js", "./dist/viewer.script.js"],
+  "engines": { "node": ">=20.12" }
+}

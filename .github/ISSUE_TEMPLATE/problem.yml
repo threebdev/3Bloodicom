@@ -1,0 +1,12 @@
+name: Something else
+description: A file that does not open, a crash, an idea.
+body:
+  - type: markdown
+    attributes: { value: "**Never attach a patient's file or a screenshot with a name on it.**" }
+  - type: textarea
+    id: what
+    attributes: { label: What happened, or what you need }
+    validations: { required: true }
+  - type: input
+    id: where
+    attributes: { label: Version and browser, or Blood version }

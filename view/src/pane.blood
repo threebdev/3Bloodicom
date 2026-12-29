@@ -1,0 +1,249 @@
+namespace bloodicom_view
+
+// One place of the grid: which slice it shows, at what zoom, and how points on the screen, in the picture and in the
+// body go together. Screen points are device pixels from the top left of the place.
+
+@derive(Copy, Eq)
+pub enum Tool { Light, Pan, Scroll, Cross, Length, Angle, Loupe }
+
+@derive(Copy, Eq)
+enum Grip {
+    Tool { t: Tool }
+    Pinch
+    /// Moving point `i` of mark `m`; `fresh` while the mark is being drawn (0 no, 1 a length, 2 an angle).
+    Handle { m: u64, i: u64, fresh: u64 }
+}
+
+@derive(Copy)
+struct Drag {
+    grip: Grip
+    from: (f64, f64)
+    /// From the finger to the end of the line that it moves: gripped beside it, the end does not jump.
+    grab: (f64, f64)
+    sum: f64 = 0.0
+    moved: f64 = 0.0
+    /// Brightness: how fast the finger goes, in CSS pixels per ms, and when it last moved.
+    speed: f64 = 0.0
+    at: f64 = 0.0
+    sliding: bool = false
+    /// Pinch: distance of the fingers and their middle.
+    wide: f64 = 0.0
+    mx: f64 = 0.0
+    my: f64 = 0.0
+}
+
+@derive(Copy)
+struct Finger { id: f64, x: f64, y: f64 }
+
+/// A measurement: two points for a length, three for an angle, in picture pixels (or mm on a cut).
+@derive(Copy)
+pub struct Mark {
+    /// The slice it is on; on a cut its depth in tenths of a mm.
+    at: i64
+    n: u64
+    p: [(f64, f64); 3]
+}
+
+pub struct Pane {
+    pub w: f64 = 1.0
+    pub h: f64 = 1.0
+    pub dpr: f64 = 1.0
+    /// 0 axial, 1 coronal, 2 sagittal cut; none for a slice as it is.
+    pub axis: Option<u64> = .None
+    pub stack: Option<u64> = .None
+    pub index: u64 = 0
+    pub shown: u64 = 0
+    pub pic: Option<Pic> = .None
+    /// The answer this place waits for, 0 for none.
+    ticket: u64 = 0
+    /// The slice that was asked for, and why the last one could not be shown.
+    asked: u64 = 0
+    broken: str = ""
+    /// Zoom (0 fits the picture in), shift, quarter turns, mirror.
+    pub z: f64 = 0.0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub rot: u64 = 0
+    pub flip: bool = false
+    pub voi: Option<bloodicom.Voi> = .None
+    pub inv: bool = false
+    /// The window is not the user's choice but this slice's own, so the next slice gets its own too.
+    own: bool = false
+    off: bool = false
+    /// The value under the pointer, and what was on show where it was read. It is told only as long as that is still so.
+    real: Option<f64> = .None
+    read_at: Vec<f64> = []
+    /// The question on its way (0 for none), what was on show when it was asked, and where a mouse rests.
+    probing: u64 = 0
+    asked_at: Vec<f64> = []
+    rests: Option<(f64, f64)> = .None
+    moved_on: bool = false
+    fingers: Vec<Finger> = []
+    drag: Option<Drag> = .None
+    tapped: f64 = 0.0
+    roll: f64 = 0.0
+    /// What was last told, so that nothing is told twice.
+    hud: std.bytes.Bytes = std.bytes.Bytes.new()
+    drawn: str = ""
+    /// How the picture on the screen was drawn, see `Viewer.repaint`.
+    painted: Vec<f64> = []
+    due: bool = false
+}
+
+pub fn add(a: [f64; 3], b: [f64; 3], k: f64) -> [f64; 3] { [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k] }
+
+/// Directions of a cut on the screen: to the right, down, and into it.
+pub fn axes(k: u64) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let r = if k == 2 { [0.0f64, 1.0, 0.0] } else { [1.0f64, 0.0, 0.0] }
+    let d = if k == 0 { [0.0f64, 1.0, 0.0] } else { [0.0f64, 0.0, -1.0] }
+    (r, d, bloodicom.cross(r, d))
+}
+
+pub fn axis_name(k: u64) -> str { if k == 0 { "Axial" } else if k == 1 { "Coronal" } else { "Sagittal" } }
+
+/// How far a block reaches along a direction.
+pub fn reach(g: bloodicom.Grid, d: [f64; 3]) -> f64 {
+    let s = g.size()
+    std.f64.abs(bloodicom.dot(g.right, d)) * s[0] + std.f64.abs(bloodicom.dot(g.down, d)) * s[1] + std.f64.abs(bloodicom.dot(g.normal, d)) * s[2]
+}
+
+pub fn hypot(a: f64, b: f64) -> f64 { std.f64.sqrt(a * a + b * b) }
+
+pub fn Pane.reset(mut p: Pane) {
+    p.z = 0.0
+    p.x = 0.0
+    p.y = 0.0
+    p.rot = 0
+    p.flip = false
+}
+
+/// mm (or pixels) of the finer side of a pixel, and how much longer than that its sides are.
+pub fn Pic.unit(p: Pic) -> f64 {
+    let u = std.num.min(p.scale.row, p.scale.col)
+    if u > 0.0 { u } else { 1.0 }
+}
+
+pub fn Pic.ax(p: Pic) -> f64 { p.scale.col / p.unit() }
+
+pub fn Pic.ay(p: Pic) -> f64 { p.scale.row / p.unit() }
+
+/// Size of what the place shows: pixels of the finer side on a slice, mm on a cut.
+fn Pane.span(p: Pane, g: Option<bloodicom.Grid>) -> (f64, f64) {
+    if p.axis is .Some(k) {
+        let .Some(b) = g else { return (1.0, 1.0) }
+        let (r, d, _) = axes(k)
+        return (reach(b, r), reach(b, d))
+    }
+    let .Some(i) = p.pic else { return (1.0, 1.0) }
+    (i.w.to_f64() * i.ax(), i.h.to_f64() * i.ay())
+}
+
+pub fn Pane.fit(p: Pane, g: Option<bloodicom.Grid>) -> f64 {
+    let (w, h) = p.span(g)
+    if p.rot % 2 == 1 { std.num.min(p.w / h, p.h / w) } else { std.num.min(p.w / w, p.h / h) }
+}
+
+pub fn Pane.zoom(p: Pane, g: Option<bloodicom.Grid>) -> f64 { if p.z > 0.0 { p.z } else { p.fit(g) } }
+
+/// Screen to picture: u = m0 x + m1 y + m2, v = m3 x + m4 y + m5.
+pub fn Pane.matrix(p: Pane, g: Option<bloodicom.Grid>) -> [f64; 6] {
+    let s = 1.0 / p.zoom(g)
+    let c = if p.rot == 0 { 1.0 } else if p.rot == 2 { -1.0 } else { 0.0 }
+    let n = if p.rot == 1 { 1.0 } else if p.rot == 3 { -1.0 } else { 0.0 }
+    let f = if p.flip { -1.0 } else { 1.0 }
+    let ox = p.w / 2.0 + p.x
+    let oy = p.h / 2.0 + p.y
+    // From the middle of the screen, the turn undone, the mirror undone, then to picture units.
+    let a = c * s * f
+    let b = n * s * f
+    let d = 0.0 - n * s
+    let e = c * s
+    if p.axis.is_some() { return [a, b, 0.0 - a * ox - b * oy, d, e, 0.0 - d * ox - e * oy] }
+    let ax = if p.pic is .Some(i) { i.ax() } else { 1.0 }
+    let ay = if p.pic is .Some(i) { i.ay() } else { 1.0 }
+    let (w, h) = p.span(g)
+    [a / ax, b / ax, (w / 2.0 - a * ox - b * oy) / ax, d / ay, e / ay, (h / 2.0 - d * ox - e * oy) / ay]
+}
+
+pub fn Pane.to_pic(p: Pane, g: Option<bloodicom.Grid>, x: f64, y: f64) -> (f64, f64) {
+    let m = p.matrix(g)
+    (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5])
+}
+
+pub fn Pane.to_screen(p: Pane, g: Option<bloodicom.Grid>, u: f64, v: f64) -> (f64, f64) {
+    let m = p.matrix(g)
+    let k = m[0] * m[4] - m[1] * m[3]
+    ((m[4] * (u - m[2]) - m[1] * (v - m[5])) / k, (m[0] * (v - m[5]) - m[3] * (u - m[2])) / k)
+}
+
+/// Zoom by `k` around a screen point, between half the fitted size and 24 times it (or 24 screen pixels a pixel).
+fn Pane.zoom_at(mut p: Pane, g: Option<bloodicom.Grid>, k: f64, x: f64, y: f64) {
+    let (u, v) = p.to_pic(g, x, y)
+    let lo = p.fit(g)
+    p.z = std.num.clamp(p.zoom(g) * k, lo * 0.5, std.num.max(lo, 1.0) * 24.0)
+    let (a, b) = p.to_screen(g, u, v)
+    p.x += x - a
+    p.y += y - b
+}
+
+/// Where a picture point of slice `i` lies in the body, and back.
+pub fn Series.body(s: Series, i: u64, u: f64, v: f64) -> [f64; 3] {
+    let a = s.slices[i].plane.at
+    add(add(a, s.plane.right, (u - 0.5) * s.col), s.plane.down, (v - 0.5) * s.row)
+}
+
+pub fn Series.onto(s: Series, i: u64, p: [f64; 3]) -> (f64, f64) {
+    let d = add(p, s.slices[i].plane.at, -1.0)
+    (bloodicom.dot(d, s.plane.right) / s.col + 0.5, bloodicom.dot(d, s.plane.down) / s.row + 0.5)
+}
+
+// ---- Measuring ----
+
+/// Length between two picture points, as people read it. `own` is the user's scale in mm per unit, 0 for none.
+fn Pic.length(p: Pic, a: (f64, f64), b: (f64, f64), own: f64) -> str {
+    let row = p.scale.row
+    let col = p.scale.col
+    let from = p.scale.from
+    if own > 0.0 {
+        row = own * p.ay()
+        col = own * p.ax()
+    } else if from is .Regions {
+        if bloodicom.area_for(p.regions, [a, b]) is .Some(q) {
+            row = q.row
+            col = q.col
+        } else { from = .Nothing }
+    }
+    if own == 0.0 && from is .Nothing { return "${fixed(hypot((b.0 - a.0) * p.ax(), (b.1 - a.1) * p.ay()), 0)} pixels" }
+    let v = fixed(hypot((b.0 - a.0) * col, (b.1 - a.1) * row), 1)
+    if own > 0.0 { return "$v mm (your scale)" }
+    match from {
+        .Detector => "$v mm at detector",
+        .Film => "$v mm on film",
+        .Estimated => "$v mm (estimated)",
+        .Unstated => "$v mm (unsure)",
+        _ => "$v mm",
+    }
+}
+
+fn angle(p: [(f64, f64); 3], ax: f64, ay: f64) -> f64 {
+    let a = ((p[0].0 - p[1].0) * ax, (p[0].1 - p[1].1) * ay)
+    let b = ((p[2].0 - p[1].0) * ax, (p[2].1 - p[1].1) * ay)
+    std.f64.abs(std.f64.atan2(a.0 * b.1 - a.1 * b.0, a.0 * b.0 + a.1 * b.1)) * 180.0 / 3.141592653589793
+}
+
+/// What a line or an angle measures on a picture, in words.
+fn Pic.reading(i: Pic, m: Mark, own: f64) -> str {
+    if m.n == 2 { return i.length(m.p[0], m.p[1], own) }
+    // In an ultrasound area sideways and down can have different scales; across areas an angle means nothing.
+    if own == 0.0 && i.scale.from is .Regions && i.regions.len() > 0 {
+        let .Some(q) = bloodicom.area_for(i.regions, m.p) else { return "no angle here" }
+        return "${fixed(angle(m.p, q.col, q.row), 1)}°"
+    }
+    "${fixed(angle(m.p, i.ax(), i.ay()), 1)}°"
+}
+
+pub fn Pane.reading(p: Pane, m: Mark, own: f64) -> str {
+    if p.axis.is_none() { return if p.pic is .Some(i) { i.reading(m, own) } else { "" } }
+    if m.n == 3 { return "${fixed(angle(m.p, 1.0, 1.0), 1)}°" }
+    "${fixed(hypot(m.p[0].0 - m.p[1].0, m.p[0].1 - m.p[1].1), 1)} mm"
+}

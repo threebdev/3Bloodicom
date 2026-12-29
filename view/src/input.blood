@@ -1,0 +1,1204 @@
+namespace bloodicom_view
+
+// Presses, drags, keys and wishes of the page: what each of them does.
+
+// ---- Jobs for the engine that holds the pixels ----
+
+priv fn put_look(w: bloodicom.Voi, inv: bool, mut o: Out) {
+    o.num(w.center)
+    o.num(w.width)
+    o.int(w.kind.to_u64())
+    o.int(w.table)
+    o.int(if inv { 1 } else { 0 })
+}
+
+/// How to draw `w` x `h` screen pixels of place `k` with the matrix `m`.
+fn Viewer.job(mut v: Viewer, k: u64, m: [f64; 6], w: f64, h: f64) {
+    let ready = if v.panes[k].axis.is_some() { v.grid.is_some() } else { v.panes[k].pic.is_some() }
+    let .Some(s) = v.panes[k].stack else {
+        v.out.none()
+        return
+    }
+    if !ready {
+        v.out.none()
+        return
+    }
+    // The old block is gone while a new one is built. "false" leaves the picture as it is.
+    if v.panes[k].axis.is_some() && v.building.is_some() {
+        v.out.yes(false)
+        return
+    }
+    let voi = v.voi(k)
+    v.out.map()
+    v.out.key("do")
+    v.out.str(if v.panes[k].axis.is_some() { "cut" } else { "draw" })
+    v.out.key("stack")
+    v.out.int(v.series[s].src)
+    v.out.key("index")
+    v.out.int(v.panes[k].shown)
+    v.out.key("width")
+    v.out.num(w)
+    v.out.key("height")
+    v.out.num(h)
+    v.out.key("nums")
+    v.out.list()
+    if v.panes[k].axis is .Some(a) {
+        let (r, d, _) = axes(a)
+        let zero = [0.0f64, 0.0, 0.0]
+        let mid = v.in_body(a, m[0] * w / 2.0 + m[1] * h / 2.0 + m[2], m[3] * w / 2.0 + m[4] * h / 2.0 + m[5])
+        for q in [mid, add(add(zero, r, m[0]), d, m[3]), add(add(zero, r, m[1]), d, m[4])] { for x in q { v.out.num(x) } }
+        v.out.num(hypot(m[0], m[3]))
+        let slab = slab_of(v.slab)
+        v.out.num(slab.1)
+        v.out.int(slab.2.to_u64())
+        put_look(voi, v.cut_inv, mut v.out)
+    } else {
+        for x in m { v.out.num(x) }
+        put_look(voi, v.panes[k].inv, mut v.out)
+        v.out.int(if v.marks_on { 1 } else { 0 })
+    }
+    v.out.end()
+    // Which pictures are on show: only those must stay in memory.
+    v.out.key("places")
+    v.out.list()
+    for p in v.panes {
+        if p.axis.is_some() || p.pic.is_none() { continue }
+        if p.stack is .Some(q) {
+            v.out.int(v.series[q].src)
+            v.out.int(p.shown)
+        }
+    }
+    v.out.end()
+    v.out.done()
+}
+
+/// Everything a value under the pointer depends on: the series, the slice, the cut, how the picture lies on the screen.
+fn Viewer.stamp(v: Viewer, k: u64) -> Vec<f64> {
+    let out: Vec<f64> = [if v.panes[k].stack is .Some(s) { s.to_f64() } else { -1.0 }, v.panes[k].shown.to_f64()]
+    for x in v.panes[k].matrix(v.grid) { out.push(x) }
+    if v.panes[k].axis is .Some(a) {
+        out.push(a.to_f64())
+        out.push(v.depth(a))
+    }
+    out
+}
+
+fn Viewer.probe(mut v: Viewer, k: u64, x: f64, y: f64) {
+    if v.panes[k].probing != 0 {
+        v.panes[k].moved_on = true
+        return
+    }
+    let (u, w) = v.panes[k].to_pic(v.grid, x, y)
+    let .Some(s) = v.panes[k].stack else { return }
+    if v.panes[k].axis.is_none() && v.panes[k].pic.is_none() { return }
+    if v.panes[k].axis.is_some() && v.building.is_some() { return }
+    v.probes += 1
+    v.panes[k].probing = v.probes
+    v.panes[k].asked_at = v.stamp(k)
+    v.panes[k].moved_on = false
+    v.out.list()
+    v.out.str("probe")
+    v.out.int(k)
+    v.out.int(v.probes)
+    v.out.map()
+    v.out.key("do")
+    v.out.str(if v.panes[k].axis.is_some() { "value" } else { "probe" })
+    v.out.key("stack")
+    v.out.int(v.series[s].src)
+    v.out.key("index")
+    v.out.int(v.panes[k].shown)
+    v.out.key("nums")
+    v.out.list()
+    if v.panes[k].axis is .Some(a) {
+        for c in v.in_body(a, u, w) { v.out.num(c) }
+    } else {
+        v.out.num(u)
+        v.out.num(w)
+    }
+    v.out.end()
+    v.out.done()
+    v.out.end()
+}
+
+/// The answer to question `id`. A value that was read from another slice or another place is not told.
+fn Viewer.probed(mut v: Viewer, k: u64, id: u64, real: Option<f64>) {
+    if v.panes[k].probing != id || id == 0 { return }
+    v.panes[k].probing = 0
+    let now = v.stamp(k)
+    if v.panes[k].asked_at == now {
+        v.panes[k].real = real
+        v.panes[k].read_at = now
+        v.words(k)
+        if !v.panes[k].moved_on { return }
+    }
+    if v.panes[k].rests is .Some(p) { v.probe(k, p.0, p.1) }
+}
+
+/// The picture under a resting mouse has changed: ask again.
+fn Viewer.reread(mut v: Viewer, k: u64) {
+    let .Some(p) = v.panes[k].rests else { return }
+    if v.panes[k].real.is_some() && v.panes[k].read_at == v.stamp(k) { return }
+    v.probe(k, p.0, p.1)
+}
+
+fn Viewer.left(mut v: Viewer, k: u64) {
+    v.panes[k].rests = .None
+    v.panes[k].real = .None
+    v.words(k)
+}
+
+// ---- Fingers, mouse and wheel ----
+
+const LENS: f64 = 180.0
+
+/// The magnifier near a finger: where it goes. Its picture is asked for with "lens_frame".
+fn Viewer.lens(mut v: Viewer, k: u64, x: f64, y: f64) {
+    let p = (x / v.panes[k].dpr, y / v.panes[k].dpr)
+    v.out.list()
+    v.out.str("lens")
+    v.out.int(k)
+    v.out.num(whole(std.num.min(std.num.max(p.0 - 92.0, 0.0), v.panes[k].w / v.panes[k].dpr - 184.0)))
+    v.out.num(whole(if p.1 > 200.0 { p.1 - 200.0 } else { p.1 + 24.0 }))
+    v.out.num(x)
+    v.out.num(y)
+    v.out.end()
+}
+
+/// The picture under a finger that holds still has changed: the magnifier must show the new one.
+fn Viewer.relens(mut v: Viewer, k: u64) {
+    let .Some(d) = v.panes[k].drag else { return }
+    if v.panes[k].fingers.len() != 1 { return }
+    if d.grip is .Handle | .Tool { t: .Loupe } { v.lens(k, v.panes[k].fingers[0].x + d.grab.0, v.panes[k].fingers[0].y + d.grab.1) }
+}
+
+fn Viewer.lens_frame(mut v: Viewer, k: u64, x: f64, y: f64) {
+    let m = v.panes[k].matrix(v.grid)
+    let (u, w) = v.panes[k].to_pic(v.grid, x, y)
+    let t = [m[0] / 3.0, m[1] / 3.0, 0.0, m[3] / 3.0, m[4] / 3.0, 0.0]
+    t[2] = u - (t[0] + t[1]) * LENS / 2.0
+    t[5] = w - (t[3] + t[4]) * LENS / 2.0
+    v.job(k, t, LENS, LENS)
+}
+
+/// Mark the spot under a finger in every linked place.
+fn Viewer.cross_at(mut v: Viewer, k: u64, x: f64, y: f64) {
+    let (u, w) = v.panes[k].to_pic(v.grid, x, y)
+    if v.panes[k].axis is .Some(a) {
+        v.point = .Some(v.inside(v.in_body(a, u, w)))
+        v.paint_all()
+    } else if v.panes[k].stack is .Some(s) {
+        if v.series[s].placed {
+            let p = v.series[s].body(v.panes[k].index, u, w)
+            v.point = .Some(p)
+            v.space = v.series[s].space.clone()
+            for q in 0..v.panes.len() { if q != k && v.panes[q].pic.is_some() && v.link && v.together(k, q) { v.to_point(q, p) } else { v.lines(q) } }
+        }
+    }
+    v.probe(k, x, y)
+}
+
+/// The nearest end of a mark within reach of a finger.
+fn Viewer.near(v: Viewer, k: u64, x: f64, y: f64) -> Option<(u64, u64)> {
+    let here = v.here(k)
+    let all = v.marks(k)
+    let best = 22.0 * v.panes[k].dpr
+    let hit: Option<(u64, u64)> = .None
+    for m in 0..all.len() {
+        if all[m].at != here { continue }
+        for i in 0..all[m].n {
+            let (a, b) = v.panes[k].to_screen(v.grid, all[m].p[i].0, all[m].p[i].1)
+            let far = hypot(a - x, b - y)
+            if far < best {
+                best = far
+                hit = .Some((m, i))
+            }
+        }
+    }
+    hit
+}
+
+fn Viewer.down(mut v: Viewer, k: u64, id: f64, x: f64, y: f64, button: f64) {
+    v.focus(k, false)
+    if v.panes[k].pic.is_none() && v.panes[k].axis.is_none() { return }
+    v.panes[k].fingers.retain { f => f.id != id }
+    v.panes[k].fingers.push(Finger { id, x, y })
+    v.close_menu()
+    if v.panes[k].fingers.len() == 2 {
+        if v.panes[k].drag is .Some(d) { if d.grip is .Handle { m, fresh, .. } { if fresh > 0 { v.drop_mark(k, m) } } }
+        v.out.order_at("lens", k)
+        let a = v.panes[k].fingers[0]
+        let b = v.panes[k].fingers[1]
+        v.panes[k].drag = .Some(Drag { grip: .Pinch, from: (x, y), grab: (0.0, 0.0), wide: hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2.0, my: (a.y + b.y) / 2.0 })
+        return
+    }
+    let tool = if button == 1.0 || button == 2.0 { Tool.Pan } else { v.tool }
+    let grip = Grip.Tool { t: tool }
+    // Only the tools that draw lines move them.
+    let hit: Option<(u64, u64)> = if tool is .Length | .Angle { v.near(k, x, y) } else { .None }
+    let grab: (f64, f64) = (0.0, 0.0)
+    if hit is .Some(h) {
+        grip = .Handle { m: h.0, i: h.1, fresh: 0 }
+        let end = v.marks(k)[h.0].p[h.1]
+        let at = v.panes[k].to_screen(v.grid, end.0, end.1)
+        grab = (at.0 - x, at.1 - y)
+        v.lens(k, at.0, at.1)
+    } else if tool is .Length | .Angle {
+        let q = v.panes[k].to_pic(v.grid, x, y)
+        let all = v.marks(k)
+        all.push(Mark { at: v.here(k), n: 2, p: [q, q, q] })
+        grip = .Handle { m: all.len() - 1, i: 1, fresh: if tool is .Length { 1 } else { 2 } }
+        v.set_marks(k, all)
+    } else if tool is .Loupe {
+        v.lens(k, x, y)
+    } else if tool is .Cross { v.cross_at(k, x, y) }
+    v.panes[k].drag = .Some(Drag { grip, from: (x, y), grab })
+}
+
+fn Viewer.drop_mark(mut v: Viewer, k: u64, m: u64) {
+    let all: Vec<Mark> = []
+    let old = v.marks(k)
+    for i in 0..old.len() { if i != m { all.push(old[i]) } }
+    v.set_marks(k, all)
+    v.lines(k)
+}
+
+fn Viewer.hold(mut v: Viewer, k: u64) { if v.panes[k].z == 0.0 { v.panes[k].z = v.panes[k].fit(v.grid) } }
+
+fn Viewer.zoom_at(mut v: Viewer, k: u64, by: f64, x: f64, y: f64) {
+    v.panes[k].zoom_at(v.grid, by, x, y)
+    v.paint(k)
+    v.shifted(k)
+}
+
+/// How much of the window one CSS pixel changes. A slow hand tunes finely, a fast one crosses the whole range, and a finger,
+/// which is less exact than a mouse, starts at half its step. Being a part of the window, it feels the same on every kind of picture.
+fn light_step(speed: f64, mouse: bool) -> f64 {
+    let slow = if mouse { 0.002 } else { 0.001 }
+    slow + (1.0 / 300.0 - slow) * std.num.clamp((speed - 0.1) / 0.9, 0.0, 1.0)
+}
+
+fn Viewer.moved(mut v: Viewer, k: u64, id: f64, x: f64, y: f64, mouse: bool, now: f64) {
+    if mouse { v.panes[k].rests = .Some((x, y)) }
+    let was: Option<Finger> = .None
+    for f in mut v.panes[k].fingers {
+        if f.id == id {
+            was = .Some(f)
+            f.x = x
+            f.y = y
+        }
+    }
+    if mouse { v.probe(k, x, y) }
+    let .Some(w) = was else { return }
+    let .Some(d) = v.panes[k].drag else { return }
+    let dx = x - w.x
+    let dy = y - w.y
+    d.moved += hypot(dx, dy)
+    match d.grip {
+        .Pinch => {
+            if v.panes[k].fingers.len() < 2 { return }
+            let a = v.panes[k].fingers[0]
+            let b = v.panes[k].fingers[1]
+            let wide = hypot(a.x - b.x, a.y - b.y)
+            let mx = (a.x + b.x) / 2.0
+            let my = (a.y + b.y) / 2.0
+            v.panes[k].x += mx - d.mx
+            v.panes[k].y += my - d.my
+            v.hold(k)
+            v.zoom_at(k, wide / (if d.wide > 0.0 { d.wide } else { 1.0 }), mx, my)
+            d.wide = wide
+            d.mx = mx
+            d.my = my
+        },
+        .Handle { m, i, .. } => {
+            let all = v.marks(k)
+            // A line stays with the slice it was begun on.
+            if m < all.len() && all[m].at == v.here(k) {
+                all[m].p[i] = v.panes[k].to_pic(v.grid, x + d.grab.0, y + d.grab.1)
+                v.set_marks(k, all)
+                v.lines(k)
+                v.lens(k, x + d.grab.0, y + d.grab.1)
+            }
+        },
+        .Tool { t } => match t {
+            .Pan => {
+                v.hold(k)
+                v.panes[k].x += dx
+                v.panes[k].y += dy
+                v.paint(k)
+                v.shifted(k)
+            },
+            .Light => {
+                let cut = v.panes[k].axis.is_some()
+                let .Some(p) = v.panes[k].pic else { return }
+                if p.nc > 1 && !cut { return }
+                // The speed over the last 50 ms, so that it does not depend on how often the page tells of a move.
+                let far = hypot(dx, dy) / v.panes[k].dpr
+                let since = std.num.clamp(now - d.at, 0.0, 1e6)
+                d.speed = d.speed * (1.0 - std.num.min(since / 50.0, 1.0)) + far / std.num.max(since, 50.0)
+                d.at = now
+                // A tap or a trembling finger changes nothing, and the slide begins where it is known to be one.
+                if !d.sliding {
+                    d.sliding = hypot(x - d.from.0, y - d.from.1) >= (if mouse { 2.0 } else { 6.0 }) * v.panes[k].dpr
+                    v.panes[k].drag = .Some(d)
+                    return
+                }
+                let w = v.voi(k)
+                if w.table > 0 { w = p.full }
+                let full = std.num.max(p.full.width, 1e-9)
+                let step = light_step(d.speed, mouse) / v.panes[k].dpr
+                // Not further away than where the last value of the picture leaves the window.
+                let reach = (full + w.width) / 2.0
+                let n = bloodicom.Voi { center: std.num.clamp(w.center + dy * step * w.width, std.num.min(p.full.center - reach, w.center), std.num.max(p.full.center + reach, w.center)), width: std.num.clamp(w.width * std.f64.exp(dx * step), std.num.min(full * 1e-5, std.num.max(w.width, 1e-9)), std.num.max(full * 10.0, w.width)), kind: w.kind }
+                v.set_voi(k, n)
+                if cut { v.paint_all() } else { v.paint(k) }
+            },
+            .Scroll => {
+                d.sum += dy
+                let count = if v.panes[k].stack is .Some(s) { v.series[s].count.to_f64() } else { 1.0 }
+                let px = if v.panes[k].axis.is_some() { 6.0 * v.panes[k].dpr } else { std.num.max(v.panes[k].h / std.num.max(count, 20.0), 3.0 * v.panes[k].dpr) }
+                let n = std.f64.trunc(d.sum / px)
+                if n != 0.0 {
+                    d.sum -= n * px
+                    v.step(k, n.to_i64())
+                }
+            },
+            .Loupe => v.lens(k, x, y),
+            .Cross => v.cross_at(k, x, y),
+            _ => {},
+        },
+    }
+    v.panes[k].drag = .Some(d)
+}
+
+fn Viewer.up(mut v: Viewer, k: u64, id: f64, now: f64) {
+    let before = v.panes[k].fingers.len()
+    v.panes[k].fingers.retain { f => f.id != id }
+    if v.panes[k].fingers.len() == before { return }
+    v.out.order_at("lens", k)
+    let .Some(d) = v.panes[k].drag else { return }
+    if v.panes[k].fingers.len() > 0 {
+        if d.grip is .Pinch { v.panes[k].drag = .None }
+        return
+    }
+    v.panes[k].drag = .None
+    let far = d.moved >= 8.0 * v.panes[k].dpr
+    let fresh: u64 = 0
+    if d.grip is .Handle { m, fresh: f, .. } {
+        fresh = f
+        if f > 0 && !far {
+            v.drop_mark(k, m)
+        } else {
+            let all = v.marks(k)
+            if m < all.len() {
+                if f == 2 {
+                    // A second arm at 45 degrees, to be dragged where it belongs.
+                    let ax = 1.0
+                    let ay = 1.0
+                    if v.panes[k].axis.is_none() { if v.panes[k].pic is .Some(p) {
+                        ax = p.ax()
+                        ay = p.ay()
+                    } }
+                    let a = all[m].p[0]
+                    let b = all[m].p[1]
+                    let x = (a.0 - b.0) * ax
+                    let y = (a.1 - b.1) * ay
+                    all[m].p[2] = (b.0 + (x * 0.7 - y * 0.7) / ax, b.1 + (x * 0.7 + y * 0.7) / ay)
+                    all[m].n = 3
+                }
+                let t = v.panes[k].reading(all[m], v.known_at(k))
+                if far || (f == 0 && d.moved > 0.0) {
+                    v.out.list()
+                    v.out.str("tell")
+                    v.out.str("measure")
+                    v.out.map()
+                    v.out.key("text")
+                    v.out.str(t)
+                    v.out.key("points")
+                    put_points(all[m], mut v.out)
+                    v.out.done()
+                    v.out.end()
+                }
+                v.set_marks(k, all)
+                v.lines(k)
+            }
+        }
+    }
+    if d.moved < 6.0 * v.panes[k].dpr && fresh == 0 && !(d.grip is .Tool { t: .Cross }) {
+        if now - v.panes[k].tapped < 350.0 {
+            v.panes[k].tapped = 0.0
+            if !v.fitted {
+                v.do("fit")
+            } else {
+                v.panes[k].z = v.panes[k].fit(v.grid)
+                v.zoom_at(k, 2.5, d.from.0, d.from.1)
+            }
+        } else {
+            v.panes[k].tapped = now
+            v.probe(k, d.from.0, d.from.1)
+        }
+    }
+}
+
+priv fn put_points(m: Mark, mut o: Out) {
+    o.list()
+    for i in 0..m.n {
+        o.list()
+        o.num(m.p[i].0)
+        o.num(m.p[i].1)
+        o.end()
+    }
+    o.end()
+}
+
+fn Viewer.wheel(mut v: Viewer, k: u64, x: f64, y: f64, by: f64, lines: bool, ctrl: bool) {
+    // A step of a touchpad that goes only sideways.
+    if by == 0.0 { return }
+    v.focus(k, false)
+    if v.panes[k].pic.is_none() && v.panes[k].axis.is_none() && v.panes[k].broken == "" { return }
+    let many = v.panes[k].axis.is_some()
+    if v.panes[k].stack is .Some(s) { if v.series[s].count > 1 { many = true } }
+    // One notch of a mouse wheel is one slice. A touchpad sends many small steps, which add up. Chrome on a Mac tells of a slow notch as of
+    // 4.000244140625 pixels, of a quicker one as of a multiple of it (MapLibre GL JS knows a wheel by the same number).
+    let notch = lines || std.f64.abs(by) >= 40.0
+    let ticks = by / 4.000244140625
+    if many && !ctrl && (notch || ticks == std.f64.trunc(ticks)) {
+        v.panes[k].roll = 0.0
+        v.step(k, if by > 0.0 { 1 } else { -1 })
+        return
+    }
+    if many && !ctrl {
+        v.panes[k].roll += by
+        let n = std.f64.trunc(v.panes[k].roll / 40.0)
+        if n == 0.0 { return }
+        v.panes[k].roll -= n * 40.0
+        v.step(k, std.num.clamp(n.to_i64(), -3, 3))
+        return
+    }
+    if v.panes[k].pic.is_none() && v.panes[k].axis.is_none() { return }
+    v.hold(k)
+    v.zoom_at(k, std.f64.exp(0.0 - (if lines { by * 30.0 } else { by }) * (if ctrl && !notch { 0.01 } else { 0.002 })), x, y)
+}
+
+// ---- Buttons and keys ----
+
+fn Viewer.close_menu(mut v: Viewer) {
+    if v.menu.is_none() { return }
+    v.menu = .None
+    v.out.list()
+    v.out.str("menu")
+    v.out.none()
+    v.out.end()
+}
+
+/// `now` is the entry in force, where one is.
+fn Viewer.open_menu(mut v: Viewer, m: Menu, names: Vec<str>, now: Option<u64>) {
+    let same = v.menu == .Some(m)
+    if same {
+        v.close_menu()
+        v.buttons()
+        return
+    }
+    v.menu = .Some(m)
+    v.out.list()
+    v.out.str("menu")
+    v.out.list()
+    for n in names { v.out.str(n) }
+    v.out.end()
+    if now is .Some(i) { v.out.int(i) } else { v.out.none() }
+    v.out.end()
+    v.buttons()
+}
+
+/// Brightness settings to choose from: the file's own, those made from the pixels, and the usual ones for CT.
+fn Viewer.presets(v: Viewer) -> Vec<(str, bloodicom.Voi)> {
+    let out: Vec<(str, bloodicom.Voi)> = []
+    let cut = v.cutting()
+    let .Some(p) = v.panes[v.active].pic else { return out }
+    for i in 0..p.windows.len() { if !cut || p.windows[i].table == 0 { out.push((p.names[i].clone(), p.windows[i])) } }
+    if !cut {
+        out.push(("Automatic", p.auto))
+        out.push(("Full range", p.full))
+    }
+    if v.panes[v.active].stack is .Some(s) {
+        if v.series[s].modality == "CT" {
+            out.push(("Soft tissue", bloodicom.Voi { center: 40.0, width: 400.0 }))
+            out.push(("Lung", bloodicom.Voi { center: -600.0, width: 1500.0 }))
+            out.push(("Bone", bloodicom.Voi { center: 480.0, width: 2500.0 }))
+            out.push(("Brain", bloodicom.Voi { center: 40.0, width: 80.0 }))
+            out.push(("Mediastinum", bloodicom.Voi { center: 50.0, width: 350.0 }))
+        }
+    }
+    out
+}
+
+fn Viewer.choose(mut v: Viewer, i: u64) {
+    let .Some(m) = v.menu else { return }
+    match m {
+        .Presets => {
+            let all = v.offered.clone()
+            if i < all.len() { v.set_voi(v.active, all[i].1) }
+        },
+        .Thick => { v.slab = std.num.min(i, 4) },
+    }
+    v.close_menu()
+    v.again()
+}
+
+/// The chosen place after a change of how it looks.
+fn Viewer.again(mut v: Viewer) {
+    v.buttons()
+    if v.cutting() { v.paint_all() } else { v.paint(v.active) }
+}
+
+fn Viewer.do(mut v: Viewer, t: str) {
+    let k = v.active
+    let cut = v.cutting()
+    if t != "presets" && t != "thick" { v.close_menu() }
+    if tool_of(t) is .Some(tool) {
+        v.tool = tool
+        v.buttons()
+        return
+    }
+    if t == "info" {
+        v.side = !v.side
+        v.out.list()
+        v.out.str("side")
+        v.out.yes(v.side)
+        v.out.end()
+        v.details()
+        return
+    }
+    if t == "link" {
+        v.relink(!v.link)
+        v.buttons()
+        v.paint_all()
+        return
+    }
+    if t == "contrast" {
+        if pair(v.series, if cut { .None } else { v.stack(k) }) is .Some(p) { v.arrange(2, .None, .Some([p.0, p.1])) }
+        return
+    }
+    if t == "play" {
+        if v.playing {
+            v.stop()
+        } else if v.panes[k].stack is .Some(s) {
+            let rate = v.series[s].rate
+            v.playing = true
+            v.out.list()
+            v.out.str("timer")
+            v.out.num(1000.0 / std.num.clamp(if rate > 0.0 { rate } else { 12.0 }, 1.0, 60.0))
+            v.out.end()
+            v.buttons()
+        }
+        return
+    }
+    if v.panes[k].pic.is_none() { return }
+    if t == "invert" {
+        if cut { v.cut_inv = !v.cut_inv } else { v.panes[k].inv = !v.panes[k].inv }
+        v.keep_look(k)
+        v.again()
+    } else if t == "turn" {
+        v.panes[k].rot = (v.panes[k].rot + 1) % 4
+        v.again()
+    } else if t == "flip" {
+        v.panes[k].flip = !v.panes[k].flip
+        v.panes[k].rot = (4 - v.panes[k].rot) % 4
+        v.again()
+    } else if t == "fit" {
+        v.panes[k].z = 0.0
+        v.panes[k].x = 0.0
+        v.panes[k].y = 0.0
+        if !cut {
+            v.fitted = true
+            v.settle()
+        }
+        v.again()
+    } else if t == "one" {
+        v.panes[k].z = if v.grid is .Some(g) { if cut { 1.0 / g.col } else { 1.0 } } else { 1.0 }
+        v.panes[k].x = 0.0
+        v.panes[k].y = 0.0
+        v.again()
+        if !cut { v.shifted(k) }
+    } else if t == "wipe" {
+        // Only what is seen goes: a line on another film would be missed later.
+        let left = v.marks(k)
+        let here = v.here(k)
+        left.retain { m => m.at != here }
+        v.set_marks(k, left)
+        for q in 0..v.panes.len() { if v.panes[q].stack == v.panes[k].stack { v.lines(q) } }
+    } else if t == "marks" {
+        v.marks_on = !v.marks_on
+        v.again()
+    } else if t == "two" {
+        v.arrange(if v.panes.len() == 2 { 1 } else { 2 }, .None, .None)
+    } else if t == "solid" {
+        if cut {
+            v.back()
+        } else if v.panes[k].stack is .Some(s) { if v.series[s].solid { v.arrange(PLANES, .None, .None) } }
+    } else if t == "save" {
+        if !cut { v.out.order("save") }
+    } else if t == "presets" {
+        let names: Vec<str> = []
+        v.offered = v.presets()
+        for p in v.offered { names.push(p.0.clone()) }
+        v.open_menu(.Presets, names, .None)
+    } else if t == "thick" && cut {
+        let names: Vec<str> = []
+        for i in 0..5u64 { names.push(slab_of(i).0.clone()) }
+        v.open_menu(.Thick, names, .Some(v.slab))
+    }
+}
+
+/// Is a button there to be pressed? Keys do what buttons do, and no more.
+fn Viewer.offers(v: Viewer, t: str) -> bool {
+    let k = v.active
+    let cut = v.cutting()
+    let many = if v.stack(k) is .Some(s) { v.series[s].count > 1 } else { false }
+    let linked = false
+    for a in 0..v.panes.len() { for b in 0..a { if v.together(a, b) { linked = true } } }
+    if t == "scroll" { return many || cut }
+    if t == "cross" { return cut || linked }
+    if t == "link" { return linked }
+    if t == "contrast" { return pair(v.series, v.stack(k)).is_some() }
+    if t == "play" { return many && !cut }
+    if t == "marks" { return !cut && (v.panes[k].pic is .Some(p) && p.overlays > 0) }
+    if t == "save" { return !cut }
+    true
+}
+
+/// Returns false for keys that mean nothing here.
+fn Viewer.key(mut v: Viewer, name: str) -> bool {
+    let k = v.active
+    if name == "Escape" {
+        if v.menu.is_none() { return false }
+        v.close_menu()
+        v.buttons()
+        return true
+    }
+    let steps: i64 = if name == "ArrowDown" || name == "ArrowRight" { 1 } else if name == "ArrowUp" || name == "ArrowLeft" { -1 } else if name == "PageDown" { 10 } else if name == "PageUp" { -10 } else { 0 }
+    if steps != 0 {
+        v.step(k, steps)
+        return true
+    }
+    let keys = ["b light", "p pan", "s scroll", "c cross", "m length", "a angle", "z loupe", "v presets", "i invert", "r turn", "f flip", "0 fit", "1 one", "  play", "x solid", "t two", "l link", "e contrast", "o marks", "d info", "k save"]
+    let what = if name == "Delete" { "wipe" } else { "" }
+    if name.len() == 1 {
+        let low = lower(name)
+        for s in keys { if s.starts_with(low) { what = s[2..s.len()].clone() } }
+    }
+    if what == "" || !v.offers(what) { return false }
+    v.do(what)
+    true
+}
+
+/// The last length drawn is `mm` long: make a scale of it.
+fn Viewer.calibrate(mut v: Viewer, mm: f64) {
+    let k = v.active
+    let last: Option<Mark> = .None
+    // Films have a pixel size each, so only a line on the film on show says anything about it.
+    let body = if v.panes[k].stack is .Some(s) { v.series[s].placed } else { false }
+    if !v.cutting() { for m in v.marks(k) { if m.n == 2 && (body || m.at == v.here(k)) { last = .Some(m) } } }
+    if last is .Some(m) {
+        if v.panes[k].pic is .Some(p) {
+            if mm > 0.0 {
+                let f = v.film(k)
+                v.known.retain { x => !(x.0 == f.0 && x.1 == f.1) }
+                v.known.push((f.0, f.1, mm / hypot((m.p[1].0 - m.p[0].0) * p.ax(), (m.p[1].1 - m.p[0].1) * p.ay())))
+                v.told_of = .Some(f)
+                v.one("told", "Lengths on this film now use your scale, until other files are opened. It holds for things as far from the detector as that object.")
+                v.paint_all()
+                return
+            }
+        }
+    }
+    v.one("told", "First measure the object of known size, then type its real length.")
+}
+
+// ---- For the page that holds the viewer ----
+
+/// Facts about the series, as `open` hands them to the page.
+fn Viewer.stacks(mut v: Viewer) {
+    let o = Out.new()
+    o.list()
+    for i in 0..v.series.len() {
+        let s = v.series[i]
+        o.map()
+        o.key("id")
+        o.int(i)
+        o.key("count")
+        o.int(s.count)
+        o.key("width")
+        o.int(s.w)
+        o.key("height")
+        o.int(s.h)
+        o.key("modality")
+        o.str(s.modality)
+        o.key("label")
+        o.str(s.label)
+        o.key("date")
+        o.str(s.date)
+        o.key("extra")
+        o.str(s.extra)
+        o.key("number")
+        o.num(s.number)
+        o.key("plane")
+        o.str(s.plane_name())
+        o.key("contrast")
+        o.yes(s.contrast)
+        o.key("agent")
+        o.str(s.agent)
+        o.key("unsure")
+        o.yes(s.unsure)
+        o.key("patient")
+        o.str(s.patient)
+        o.key("study")
+        o.str(s.study)
+        o.key("space")
+        o.str(s.frame)
+        o.key("solid")
+        o.yes(s.solid)
+        o.key("rate")
+        o.num(s.rate)
+        o.done()
+    }
+    o.end()
+    v.value_from(o)
+}
+
+fn Viewer.value_from(mut v: Viewer, o: Out) {
+    let a = Out.new()
+    a.list()
+    a.str("value")
+    a.join(o)
+    a.end()
+    v.out.join(a)
+}
+
+fn Viewer.state(mut v: Viewer) {
+    let k = v.active
+    let o = Out.new()
+    let .Some(p) = v.panes[k].pic else { return }
+    o.map()
+    o.key("stack")
+    o.int(v.panes[k].stack ?? 0)
+    o.key("index")
+    o.int(v.panes[k].shown)
+    o.key("window")
+    o.map()
+    put_voi(v.voi(k), mut o)
+    o.done()
+    o.key("invert")
+    o.yes(if v.cutting() { v.cut_inv } else { v.panes[k].inv })
+    o.key("turn")
+    o.int(v.panes[k].rot * 90)
+    o.key("flip")
+    o.yes(v.panes[k].flip)
+    o.key("zoom")
+    o.num(v.panes[k].zoom(v.grid))
+    o.key("tool")
+    o.str(tool_name(v.tool))
+    o.key("info")
+    p.put(mut o)
+    o.key("measurements")
+    o.list()
+    for m in v.marks(k) {
+        o.map()
+        o.key("slice")
+        o.num(if v.cutting() { m.at.to_f64() / 10.0 } else { m.at.to_f64() })
+        o.key("points")
+        put_points(m, mut o)
+        o.key("text")
+        o.str(v.reads(m))
+        o.done()
+    }
+    o.end()
+    o.key("layout")
+    if v.cutting() { o.str("planes") } else { o.int(v.panes.len()) }
+    o.key("link")
+    o.yes(v.link)
+    o.key("point")
+    if v.point is .Some(a) {
+        o.list()
+        for x in a { o.num(x) }
+        o.end()
+    } else { o.none() }
+    o.key("panes")
+    o.list()
+    for q in v.panes {
+        o.map()
+        o.key("stack")
+        if q.stack is .Some(s) { o.int(s) } else { o.none() }
+        o.key("index")
+        if q.axis.is_none() && q.stack.is_some() { o.int(q.index) } else { o.none() }
+        o.done()
+    }
+    o.end()
+    o.done()
+    v.value_from(o)
+}
+
+/// Change one thing: `what` is "name=value", numbers come apart.
+fn Viewer.set(mut v: Viewer, what: str, nums: [f64]) {
+    let at = what.find("=") catch { _ => return }
+    let name = what[0..at].clone()
+    let value = what[at + 1..what.len()].clone()
+    let x = if nums.len() > 0 { nums[0] } else { 0.0 }
+    let k = v.active
+    if name == "link" {
+        v.relink(x != 0.0)
+    } else if name == "layout" {
+        if value == "planes" || value == "1" || value == "2" || value == "4" || value == "6" { v.arrange(if value == "planes" { PLANES } else { x.to_u64() }, .None, .None) }
+    } else if name == "stack" {
+        v.pick(x.to_u64())
+    } else if name == "index" {
+        if !v.cutting() { v.seek(k, x.to_i64()) }
+    } else if name == "window" && nums.len() >= 4 {
+        v.set_voi(k, bloodicom.Voi { center: nums[0], width: nums[1], kind: nums[2].to_u32(), table: nums[3].to_u64() })
+    } else if name == "invert" {
+        if v.cutting() { v.cut_inv = x != 0.0 } else { v.panes[k].inv = x != 0.0 }
+        v.keep_look(k)
+    } else if name == "turn" {
+        v.panes[k].rot = (whole(x / 90.0).to_i64() & 3).to_u64()
+    } else if name == "flip" {
+        v.panes[k].flip = x != 0.0
+    } else if name == "tool" {
+        if tool_of(value) is .Some(t) { v.tool = t }
+    } else if name == "point" && nums.len() >= 3 {
+        v.point = .Some([nums[0], nums[1], nums[2]])
+        if v.panes[k].stack is .Some(s) {
+            v.space = v.series[s].space.clone()
+            if !v.cutting() && v.series[s].placed {
+                v.to_point(k, [nums[0], nums[1], nums[2]])
+                v.follow(k, false)
+                v.point = .Some([nums[0], nums[1], nums[2]])
+            }
+        }
+    }
+    v.buttons()
+    // The other wishes fetch a slice, and are painted when it comes.
+    if v.building.is_none() && name != "index" && name != "stack" && name != "layout" { v.paint_all() }
+}
+
+/// Everything opened before is gone.
+fn Viewer.clear(mut v: Viewer) {
+    v.stop()
+    v.close_menu()
+    v.building = .None
+    v.built = 0
+    v.solid_off()
+    v.flash("", false)
+    v.no_details()
+    v.after = .Nothing
+    v.series = []
+    v.people = []
+    v.names = []
+    v.films = []
+    v.told_of = .None
+    v.looks = []
+    v.notes = []
+    v.list()
+    for p in mut v.panes {
+        p.stack = .None
+        p.pic = .None
+        p.voi = .None
+        p.ticket = 0
+        p.real = .None
+        p.broken = ""
+        p.probing = 0
+        p.rests = .None
+        p.fingers = []
+        p.drag = .None
+    }
+    // A finger may be holding the magnifier over the study that goes.
+    for k in 0..v.panes.len() { v.out.order_at("lens", k) }
+    v.buttons()
+    v.paint_all()
+}
+
+/// Say on the screen which files are not shown and why, so that nobody takes the rest for everything. `d` holds name 0x1F
+/// reason 0x1E ... A third part means that the file is shown, but not whole.
+fn Viewer.unread(mut v: Viewer, total: f64, d: str) {
+    let why: Vec<str> = []
+    let names: Vec<Vec<str>> = []
+    let n: u64 = 0
+    for one in d.split("\u{1e}") {
+        let p = one.split("\u{1f}")
+        if p.len() < 2 { continue }
+        // Programs leave these beside the pictures.
+        let file = lower(p[0])
+        if file.starts_with(".") || file == "dicomdir" || file == "thumbs.db" || file == "desktop.ini" || file == "autorun.inf" { continue }
+        if p.len() < 3 { n += 1 }
+        let k = why.len()
+        for i in 0..why.len() { if why[i] == p[1] { k = i } }
+        if k == why.len() {
+            why.push(p[1].clone())
+            names.push([])
+        }
+        names[k].push(p[0].clone())
+    }
+    if why.len() == 0 { return }
+    let s = if n == 0 { "" } else { "${n} of ${fixed(total, 0)} files ${if n == 1 { "is" } else { "are" }} not shown. " }
+    for i in 0..why.len() {
+        let some: Vec<str> = []
+        for x in names[i] { if some.len() < 3 && x != "" && !v.hide { some.push(x.clone()) } }
+        let more = names[i].len() - some.len()
+        s.push("${if i > 0 { " " } else { "" }}${why[i]}")
+        if some.len() > 0 { s.push(" (${joined(some, ", ")}${if more > 0 { " and $more more" } else { "" }})") } else if why.len() > 1 || more > 1 { s.push(" (${more})") }
+    }
+    v.flash(s, true)
+    v.missed = (total, d.clone())
+}
+
+/// All series have been handed over: sort them, name them, and open the best ones.
+fn Viewer.start_with(mut v: Viewer, layout: str) {
+    v.series = settle(std.mem.replace(mut v.series, []))
+    let n = v.series.len()
+    v.looks = []
+    v.notes = []
+    for _ in 0..n {
+        v.looks.push(.None)
+        v.notes.push([])
+    }
+    v.known = []
+    v.point = .None
+    v.fitted = true
+    v.meet()
+    v.list()
+    v.stacks()
+    if n == 0 { return }
+    let lead = ranked(v.series)[0]
+    let s = v.series[lead]
+    let flat = s.modality != "MR" && s.modality != "CT"
+    let mates = beside(v.series, 4, lead, true).len()
+    let small = s.solid && s.w * s.h * s.count < 150_000_000
+    let k = if layout == "planes" { PLANES } else if layout == "2" { 2u64 } else if layout == "4" { 4u64 } else if layout == "6" { 6u64 } else if layout == "1" || flat { 1u64 } else if mates > 2 { 4u64 } else if mates == 2 { 2u64 } else if small { PLANES } else { 1u64 }
+    v.arrange(k, .Some(lead), .None)
+}
+
+/// All that the drawing of a place depends on, as numbers.
+fn Viewer.how(v: Viewer, k: u64) -> Vec<f64> {
+    let p = v.panes[k]
+    let w = v.voi(k)
+    let out: Vec<f64> = [if p.pic.is_some() { 1.0 } else { 0.0 }, w.center, w.width, w.kind.to_f64(), w.table.to_f64(), if (if p.axis.is_some() { v.cut_inv } else { p.inv }) { 1.0 } else { 0.0 }, if v.marks_on { 1.0 } else { 0.0 }]
+    for x in v.stamp(k) { out.push(x) }
+    out
+}
+
+/// A picture that lies on the screen in another way than the viewer thinks would give wrong lengths. So whatever has just happened,
+/// a place whose picture was drawn otherwise than it should be now is drawn again.
+fn Viewer.repaint(mut v: Viewer) {
+    for k in 0..v.panes.len() {
+        if !v.panes[k].due && v.panes[k].painted.len() == 0 { continue }
+        let now = v.how(k)
+        let same = !v.panes[k].due && now.len() == v.panes[k].painted.len()
+        if same { for i in 0..now.len() { if now[i].to_bits() != v.panes[k].painted[i].to_bits() { same = false } } }
+        if same { continue }
+        v.panes[k].due = false
+        v.panes[k].painted = now
+        v.out.order_at("paint", k)
+    }
+}
+
+/// One thing that happened. `nums` and `rest` belong to it. Orders pile up in `out`.
+pub fn Viewer.call(mut v: Viewer, what: str, nums: [f64], rest: [u8]) {
+    let x = Vec.filled<f64>(6, 0.0)
+    for i in 0..std.num.min(nums.len(), 6) { x[i] = nums[i] }
+    let k = x[0].to_u64()
+    let text = std.text.from_utf8_slice(rest) catch { _ => "" }
+    let ok = k < v.panes.len()
+    if what == "move" && ok {
+        v.moved(k, x[1], x[2], x[3], x[4] != 0.0, x[5])
+    } else if what == "down" && ok {
+        v.down(k, x[1], x[2], x[3], x[4])
+    } else if what == "up" && ok {
+        v.up(k, x[1], x[2])
+    } else if what == "wheel" && ok {
+        v.wheel(k, x[1], x[2], x[3], x[4] != 0.0, x[5] != 0.0)
+    } else if what == "frame" && ok {
+        v.panes[k].painted = v.how(k)
+        v.panes[k].due = false
+        v.answer_job(k, v.panes[k].matrix(v.grid), v.panes[k].w, v.panes[k].h)
+    } else if what == "painted" && ok {
+        v.lines(k)
+        v.words(k)
+        v.reread(k)
+        v.relens(k)
+    } else if what == "left" && ok {
+        v.left(k)
+    } else if what == "lens_frame" && ok {
+        v.out.list()
+        v.out.str("value")
+        v.lens_frame(k, x[1], x[2])
+        v.out.end()
+    } else if what == "probed" && ok {
+        v.probed(k, x[1].to_u64(), if nums.len() > 2 { .Some(nums[2]) } else { .None })
+    } else if what == "size" && ok {
+        v.panes[k].w = std.num.max(x[1], 1.0)
+        v.panes[k].h = std.num.max(x[2], 1.0)
+        v.panes[k].dpr = std.num.max(x[3], 0.1)
+    } else if what == "resized" {
+        v.settle()
+        v.paint_all()
+    } else if what == "shown" {
+        v.shown(k, x[1].to_u64(), nums, rest)
+    } else if what == "not_shown" && ok {
+        if v.panes[k].ticket == x[1].to_u64() { v.not_shown(k, text) }
+    } else if what == "solid_ready" {
+        v.solid_ready(nums, rest)
+    } else if what == "solid_failed" {
+        if x[1].to_u64() == v.built { v.solid_failed(text) }
+    } else if what == "progress" {
+        // Of a block (its ticket comes along) only while that very block is waited for.
+        let block = x[1].to_u64()
+        if block == 0 || (v.building.is_some() && block == v.built) { v.say("${if block > 0 { "Building the three planes" } else { "Opening" }}… ${fixed(x[0] * 100.0, 0)}%", false) }
+    } else if what == "opening" {
+        v.clear()
+        v.say(if x[0] > 1.0 { "Opening ${fixed(x[0], 0)} files…" } else { "Opening…" }, false)
+    } else if what == "series" {
+        let (name, texts) = unpack(rest)
+        while texts.len() < SERIES_TEXTS { texts.push("") }
+        if nums.len() >= 3 + bloodicom.ROW { v.series.push(Series.new(x[0].to_u64(), nums[3..nums.len()], x[1].to_u64(), x[2].to_u64(), name, texts)) }
+    } else if what == "unread" {
+        v.unread(x[0], text)
+    } else if what == "start" {
+        v.start_with(text)
+    } else if what == "focus" {
+        v.focus(k, false)
+    } else if what == "slide" && ok {
+        if v.panes[k].axis is .Some(a) { v.along(a, x[1]) } else { v.seek(k, x[1].to_i64()) }
+    } else if what == "do" {
+        v.do(text)
+    } else if what == "key" {
+        let o = Out.new()
+        let done = v.key(text)
+        o.yes(done)
+        v.value_from(o)
+    } else if what == "menu" {
+        v.choose(k)
+    } else if what == "pick" {
+        v.pick(k)
+    } else if what == "set" {
+        v.set(text, nums)
+    } else if what == "tick" {
+        if v.playing { if v.panes[v.active].stack is .Some(s) { v.seek(v.active, ((v.panes[v.active].index + 1) % v.series[s].count).to_i64()) } }
+    } else if what == "state" {
+        v.state()
+    } else if what == "calibrate" {
+        v.calibrate(x[0])
+    } else if what == "hide" {
+        v.hide = x[0] != 0.0
+        // The notice holds file names, and those can hold a patient's.
+        let (total, files) = v.missed.clone()
+        if files != "" {
+            v.flash("", false)
+            v.unread(total, files)
+        }
+        v.details()
+        v.list()
+        v.marked()
+        for q in 0..v.panes.len() { v.words(q) }
+    } else if what == "begin" {
+        // A new start on a page that may still show the last patient.
+        v.out.list()
+        v.out.str("side")
+        v.out.yes(false)
+        v.out.end()
+        v.no_details()
+        v.flash("", false)
+        v.focus(0, true)
+        v.paint_all()
+    } else if what == "stop" {
+        v.stop()
+    } else if what == "export" {
+        v.export()
+    } else if what == "ask" {
+        v.look_up(text, nums)
+    }
+    if what != "frame" && what != "size" { v.repaint() }
+}
+
+fn Viewer.answer_job(mut v: Viewer, k: u64, m: [f64; 6], w: f64, h: f64) {
+    v.out.list()
+    v.out.str("value")
+    v.job(k, m, w, h)
+    v.out.end()
+}
+
+/// What the page needs to have the chosen picture written at full size: its place in the worker, its look, its name.
+fn Viewer.export(mut v: Viewer) {
+    let k = v.active
+    let .Some(p) = v.panes[k].pic else { return }
+    let .Some(s) = v.panes[k].stack else { return }
+    let o = Out.new()
+    o.map()
+    o.key("stack")
+    o.int(v.series[s].src)
+    o.key("index")
+    o.int(v.panes[k].shown)
+    o.key("window")
+    o.map()
+    put_voi(v.voi(k), mut o)
+    o.done()
+    o.key("invert")
+    o.yes(v.panes[k].inv)
+    o.key("turn")
+    o.int(v.panes[k].rot * 90)
+    o.key("flip")
+    o.yes(v.panes[k].flip)
+    // What to call a saved picture: a mirrored one says so, and a file's name can hold the patient's.
+    let name = if v.hide || p.name == "" { "picture" } else { p.name.clone() }
+    if lower(name).ends_with(".dcm") { name = name[0..name.len() - 4].clone() }
+    if v.panes[k].flip { name.push("-mirrored") }
+    o.key("name")
+    o.str(name)
+    o.key("cut")
+    o.yes(v.cutting())
+    o.key("marks")
+    o.yes(v.marks_on)
+    o.done()
+    v.value_from(o)
+}
+
+/// Geometry for pages that draw over the picture, and for the tests: "screen" and "picture" turn points of place K,
+/// "body" and "from_body" go to the patient and back, "matrix" is what the drawing used.
+fn Viewer.look_up(mut v: Viewer, what: str, nums: [f64]) {
+    let x = Vec.filled<f64>(4, 0.0)
+    for i in 0..std.num.min(nums.len(), 4) { x[i] = nums[i] }
+    let k = x[0].to_u64()
+    if k >= v.panes.len() { return }
+    let out: Vec<f64> = []
+    if what == "matrix" {
+        for m in v.panes[k].matrix(v.grid) { out.push(m) }
+    } else if what == "screen" {
+        let p = v.panes[k].to_screen(v.grid, x[1], x[2])
+        out = [p.0, p.1]
+    } else if what == "picture" {
+        let p = v.panes[k].to_pic(v.grid, x[1], x[2])
+        out = [p.0, p.1]
+    } else if what == "zoom" {
+        out = [v.panes[k].zoom(v.grid), if v.panes[k].pic is .Some(p) { p.unit() } else { 1.0 }]
+    } else if what == "from_body" {
+        let p = [x[1], x[2], x[3]]
+        if v.panes[k].axis is .Some(a) {
+            let .Some(g) = v.grid else { return }
+            let e = add(p, g.center(), -1.0)
+            out = [bloodicom.dot(e, axes(a).0), bloodicom.dot(e, axes(a).1)]
+        } else if v.panes[k].stack is .Some(s) {
+            if !v.series[s].placed { return }
+            let q = v.series[s].onto(v.panes[k].index, p)
+            out = [q.0, q.1]
+        }
+    } else if what == "body" {
+        if v.panes[k].axis is .Some(a) {
+            for c in v.in_body(a, x[1], x[2]) { out.push(c) }
+        } else if v.panes[k].stack is .Some(s) {
+            if !v.series[s].placed { return }
+            for c in v.series[s].body(v.panes[k].index, x[1], x[2]) { out.push(c) }
+        }
+    }
+    let o = Out.new()
+    o.list()
+    for c in out { o.num(c) }
+    o.end()
+    v.value_from(o)
+}

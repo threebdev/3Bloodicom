@@ -1,0 +1,10 @@
+// A small web server, and the browser for the races. CHROME=/path/to/browser takes an installed one (HEADLESS=new for a full Chrome or Chromium);
+// without it the package @sparticuz/chromium brings one, for x86 only. CORES=0 keeps the browser to one core.
+import puppeteer from 'puppeteer-core'; import http from 'http'; import fs from 'fs'; import os from 'os'; import path from 'path';
+export const serve = (root, port) => new Promise(r => { const T = { '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.json':'application/json', '.wasm':'application/wasm' }; const s = http.createServer((q, a) => { const p = path.join(root, decodeURIComponent(q.url.split('?')[0])); fs.readFile(p, (e, d) => { if (e) { a.writeHead(404); return a.end(); } a.writeHead(200, { 'content-type': T[path.extname(p)] || 'application/octet-stream', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }); a.end(d); }); }).listen(port, '127.0.0.1', () => r(s)); });
+const ARGS = '--ash-no-nudges --disable-domain-reliability --disable-print-preview --disk-cache-size=33554432 --no-default-browser-check --no-pings --font-render-hinting=none --disable-features=AudioServiceOutOfProcess,IsolateOrigins,site-per-process --enable-features=SharedArrayBuffer --ignore-gpu-blocklist --in-process-gpu --allow-running-insecure-content --disable-setuid-sandbox --no-zygote --no-sandbox --no-proxy-server --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader'.split(' ');
+export const launch = async () => {
+  let executablePath = process.env.CHROME || await (await import('@sparticuz/chromium')).default.executablePath(); const { CORES, HEADLESS = 'shell' } = process.env;
+  if (CORES) { const sh = path.join(os.tmpdir(), `race-${process.pid}.sh`); fs.writeFileSync(sh, `#!/bin/sh\nexec taskset -c ${CORES} "${executablePath}" "$@"\n`, { mode: 0o755 }); executablePath = sh; }
+  return puppeteer.launch({ executablePath, args: ARGS, headless: HEADLESS === 'shell' ? 'shell' : true, protocolTimeout: 120000 });
+};

@@ -1,0 +1,29 @@
+namespace bloodicom_glass
+
+// The viewer's own small module, for the page. The engine with the pictures runs elsewhere, in a worker.
+
+@export("dcm_viewer") pub fn dcm_viewer() -> u64 { std.hot.box_new<bloodicom_view.Viewer>(bloodicom_view.Viewer.new()) }
+
+/// Tell the viewer what happened. `size`: how many numbers and how many bytes its orders take, for `dcm_orders_of`.
+@export("dcm_viewer_call") pub fn dcm_viewer_call(h: u64, what: [u8], nums: [f64], rest: [u8], mut size: [u32]) -> i32 {
+    if size.len() < 2 { return -11 }
+    let name = std.text.from_utf8_slice(what) catch { _ => return -13 }
+    std.hot.with_box_mut<bloodicom_view.Viewer, i32>(h) { mut v =>
+        v.call(name, nums, rest)
+        size[0] = v.out.floats.len().to_u32()
+        size[1] = v.out.text.len().to_u32()
+        0
+    }
+}
+
+/// The orders since the last time, see bloodicom_view: numbers, and JSON without the outer brackets.
+@export("dcm_viewer_orders") pub fn dcm_viewer_orders(h: u64, mut nums: [f64], mut text: [u8]) -> i32 {
+    std.hot.with_box_mut<bloodicom_view.Viewer, i32>(h) { mut v =>
+        if nums.len() < v.out.floats.len() || text.len() < v.out.text.len() { return -11 }
+        for i in 0..v.out.floats.len() { nums[i] = v.out.floats[i] }
+        let b = v.out.text.view_of()
+        for i in 0..b.len() { text[i] = b[i] }
+        v.out = bloodicom_view.Out.new()
+        0
+    }
+}

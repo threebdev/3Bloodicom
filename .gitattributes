@@ -1,0 +1,6 @@
+* text=auto eol=lf
+js/dist/** linguist-generated=true -diff
+core/src/dict_data.blood linguist-generated=true
+core/src/deid_data.blood linguist-generated=true
+*.png binary
+*.wasm binary

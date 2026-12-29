@@ -1,0 +1,165 @@
+namespace bloodicom
+
+// The front door for Blood programs. `open` reads a file; everything else hangs off `File`.
+
+pub struct File {
+    /// The whole file, inflated if it was deflated.
+    pub bytes: Vec<u8>
+    pub doc: Doc
+    pub groups: Groups
+}
+
+pub fn open(move bytes: Vec<u8>) -> File fails { Bad } {
+    let doc = parse(bytes)?
+    if doc.deflated {
+        let full = inflated(bytes, doc)?
+        parse_dataset(full, mut doc)?
+        let groups = doc.groups()
+        return File { bytes: full, doc, groups }
+    }
+    let groups = doc.groups()
+    File { bytes, doc, groups }
+}
+
+/// A top-level text value, empty if absent. Chinese, Japanese and Korean letters show as "?", unless the file is in UTF-8.
+pub fn File.text(f: File, tag: u32) -> str {
+    let .Some(e) = f.doc.find(tag) else { return "" }
+    f.words(e)
+}
+
+/// The text of any element.
+pub fn File.words(f: File, e: El) -> str {
+    let none: [u8] = b""
+    let sets = if f.doc.sets_for(e) is .Some(s) { text_of(f.bytes, s) } else { none }
+    plain_words(f.bytes[std.num.min(e.at, f.bytes.len())..std.num.min(e.at + e.len, f.bytes.len())], e.vr, sets)
+}
+
+/// The Specific Character Set that holds for an element: that of its own item, or of the nearest data set around it.
+pub fn Doc.sets_for(doc: Doc, e: El) -> Option<El> {
+    if e.depth > 0 {
+        // Elements stand in the order of the file.
+        let i: u64 = 0
+        let last = doc.els.len()
+        while i < last {
+            let k = (i + last) / 2
+            if doc.els[k].at < e.at { i = k + 1 } else { last = k }
+        }
+        let deep = e.depth
+        while i > 0 && deep > 0 {
+            i -= 1
+            let x = doc.els[i]
+            if x.tag == 0x0008_0005 && x.depth == deep { return .Some(x) }
+            if x.tag == ITEM && x.depth + 1 == deep { deep = if deep >= 2 { deep - 2 } else { 0 } }
+        }
+    }
+    doc.find(0x0008_0005)
+}
+
+/// The `k`th number of a top-level attribute.
+pub fn File.number(f: File, tag: u32, k: u64) -> Option<f64> {
+    let .Some(e) = f.doc.find(tag) else { return .None }
+    f.doc.number(f.bytes, e, k)
+}
+
+pub fn File.info(f: File) -> Info fails { Bad } {
+    let i = f.doc.info(f.bytes)?
+    i.frames = f.doc.held(f.bytes, i)
+    i
+}
+
+/// Decoded samples of a frame. Signed files are shifted up by 32768.
+pub fn File.pixels(f: File, frame: u64) -> Vec<u16> fails { Bad } {
+    let i = f.doc.info(f.bytes)?
+    let px = Vec.filled<u16>(i.w * i.h * i.nc, 0)
+    decode(f.bytes, f.doc, frame, mut px)?
+    px
+}
+
+/// The same on every core, where the compression allows it (JPEG 2000).
+pub fn File.pixels_wide(f: File, frame: u64) -> Vec<u16> needs { std.tasks.Tasks } fails { Bad } {
+    let i = f.doc.info(f.bytes)?
+    let px = Vec.filled<u16>(i.w * i.h * i.nc, 0)
+    decode_wide(f.bytes, f.doc, frame, mut px)?
+    px
+}
+
+/// Millimetres per pixel, and where that number comes from.
+pub fn File.scale(f: File, frame: u64) -> Scale { f.doc.scale(f.bytes, f.groups, frame) }
+
+/// Length between two points in pixels, in mm. `.None` when the file gives no scale there.
+pub fn File.measure(f: File, frame: u64, a: (f64, f64), b: (f64, f64)) -> Option<f64> { length_mm(f.bytes, f.doc, f.groups, frame, a, b) }
+
+pub fn length_mm(d: [u8], doc: Doc, g: Groups, frame: u64, a: (f64, f64), b: (f64, f64)) -> Option<f64> {
+    let s = doc.scale(d, g, frame)
+    if s.from is .Nothing { return .None }
+    let r = s.row
+    let c = s.col
+    if s.from is .Regions {
+        let .Some(q) = area_for(doc.areas(d), [a, b]) else { return .None }
+        r = q.row
+        c = q.col
+    }
+    let dx = (b.0 - a.0) * c
+    let dy = (b.1 - a.1) * r
+    .Some(std.f64.sqrt(dx * dx + dy * dy))
+}
+
+/// The brightness to start with, see `Doc.looks`.
+pub fn File.window(f: File, frame: u64, px: [u16]) -> Voi fails { Bad } {
+    f.doc.looks(f.bytes, f.groups, frame, f.doc.info(f.bytes)?, px).first
+}
+
+pub fn File.picture(f: File, frame: u64, look: Look) -> Picture fails { Bad } {
+    picture(f.bytes, f.doc, f.groups, frame, f.pixels(frame)?, look)?
+}
+
+/// Full-size 8-bit PNG. The pixel size goes into the file when it is known.
+pub fn File.png(f: File, frame: u64, look: Look) -> Vec<u8> fails { Bad } {
+    let p = f.picture(frame, look)?
+    png(p.data, p.w, p.h, p.nc, 8, f.size_out(frame, look))?
+}
+
+pub fn File.jpeg(f: File, frame: u64, look: Look, quality: u64) -> Vec<u8> fails { Bad } {
+    jpeg_out(f.picture(frame, look)?, quality, f.size_out(frame, look))?
+}
+
+pub fn File.size_out(f: File, frame: u64, look: Look) -> (f64, f64) { size_out(f.scale(frame), look.turn) }
+
+/// Pixel size for a picture file, turned with the picture; zero when unknown.
+pub fn size_out(s: Scale, turn: u64) -> (f64, f64) {
+    if s.from is .Nothing | .Regions { return (0.0, 0.0) }
+    if (turn & 1) == 1 { (s.col, s.row) } else { (s.row, s.col) }
+}
+
+/// Write the file again with changes at the top level.
+pub fn File.edit(f: File, edits: Vec<Edit>) -> Vec<u8> fails { Bad } { rewrite(f.bytes, f.doc, edits, .None)? }
+
+/// Write the file again without the patient, then with `edits`.
+pub fn File.deidentify(f: File, edits: Vec<Edit>, move how: Deid) -> Cleaned fails { Bad } { deidentify(f.bytes, f.doc, edits, how)? }
+
+/// Position data of a frame, for `arrange`.
+pub fn File.slice(f: File, frame: u64) -> Slice fails { Bad } {
+    let i = f.doc.info(f.bytes)?
+    slice_of(f.bytes, f.doc, f.groups, frame, i)
+}
+
+pub fn slice_of(d: [u8], doc: Doc, g: Groups, frame: u64, i: Info) -> Slice {
+    let p = doc.plane(d, g, frame)
+    let s = doc.scale(d, g, frame)
+    let none = Plane { at: [0.0, 0.0, 0.0], right: [1.0, 0.0, 0.0], down: [0.0, 1.0, 0.0], thick: 0.0 }
+    Slice {
+        plane: p ?? none,
+        placed: if p is .Some(q) { q.own && s.from is .Patient } else { false },
+        w: i.w,
+        h: i.h,
+        row: s.row,
+        col: s.col,
+        number: doc.ds(d, 0x0020_0013, 0, 0.0) + frame.to_f64() * 1e-6,
+        home: doc.home(d)
+        refer: doc.refer(d)
+        hu: doc.hounsfield(d, g, frame)
+        uid: if doc.find(0x0008_0018) is .Some(e) { hash(text_of(d, e), frame.to_f64()) } else { 0.0 },
+        time: doc.taken_at(d, g, frame),
+        marks: doc.marks(d, g, frame),
+    }
+}

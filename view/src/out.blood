@@ -1,0 +1,187 @@
+namespace bloodicom_view
+
+// What the viewer tells its window: a list of orders in JSON. Numbers that are not whole go into a side list and are
+// named by their place in it ("\u0001" and the place), so that nothing is lost and no digits have to be printed.
+
+pub struct Out {
+    pub text: std.bytes.Bytes
+    pub floats: Vec<f64>
+}
+
+pub fn Out.new() -> Out { Out { text: std.bytes.Bytes.new(), floats: [] } }
+
+priv fn Out.comma(mut o: Out) {
+    let n = o.text.len()
+    if n == 0 { return }
+    let c = o.text.view_of()[n - 1]
+    if c != '[' && c != '{' && c != ':' { o.text.push_byte(',') }
+}
+
+pub fn Out.list(mut o: Out) {
+    o.comma()
+    o.text.push_byte('[')
+}
+
+pub fn Out.end(mut o: Out) { o.text.push_byte(']') }
+
+pub fn Out.map(mut o: Out) {
+    o.comma()
+    o.text.push_byte('{')
+}
+
+pub fn Out.done(mut o: Out) { o.text.push_byte('}') }
+
+pub fn Out.key(mut o: Out, k: str) {
+    o.str(k)
+    o.text.push_byte(':')
+}
+
+pub fn Out.str(mut o: Out, s: str) {
+    o.comma()
+    o.text.push_byte('"')
+    for c in std.bytes.of_str(s) {
+        if c == '"' || c == '\\' {
+            o.text.push_byte('\\')
+            o.text.push_byte(c)
+        } else if c == 10 {
+            o.text.push_str("\\n")
+        } else if c < 32 {
+            o.text.push_byte(' ')
+        } else {
+            o.text.push_byte(c)
+        }
+    }
+    o.text.push_byte('"')
+}
+
+pub fn Out.int(mut o: Out, v: u64) {
+    o.comma()
+    o.text.push_u64(v)
+}
+
+pub fn Out.num(mut o: Out, v: f64) {
+    o.comma()
+    if v == std.f64.floor(v) && std.f64.abs(v) < 1e15 {
+        o.text.push_i64(v.to_i64())
+        return
+    }
+    if !(std.f64.abs(v) < std.f64.INFINITY) {
+        o.text.push_str("null")
+        return
+    }
+    o.text.push_str("\"\\u0001")
+    o.text.push_u64(o.floats.len())
+    o.text.push_byte('"')
+    o.floats.push(v)
+}
+
+pub fn Out.yes(mut o: Out, v: bool) {
+    o.comma()
+    o.text.push_str(if v { "true" } else { "false" })
+}
+
+pub fn Out.none(mut o: Out) {
+    o.comma()
+    o.text.push_str("null")
+}
+
+/// An order without details, or with one number.
+pub fn Out.order(mut o: Out, name: str) {
+    o.list()
+    o.str(name)
+    o.end()
+}
+
+pub fn Out.order_at(mut o: Out, name: str, k: u64) {
+    o.list()
+    o.str(name)
+    o.int(k)
+    o.end()
+}
+
+// ---- Numbers for people ----
+
+pub fn whole(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+/// `d` digits after the point.
+pub fn fixed(x: f64, d: u64) -> str {
+    let p = 1.0f64
+    for _ in 0..d { p = p * 10.0 }
+    let v = whole(std.f64.abs(x) * p)
+    let s = std.bytes.Bytes.new()
+    if x < 0.0 && v > 0.0 { s.push_byte('-') }
+    let n = std.num.min(v, 9e18).to_u64()
+    let q = p.to_u64()
+    s.push_u64(n / q)
+    if d > 0 {
+        s.push_byte('.')
+        let r = n % q
+        let k = q / 10
+        while k > 0 {
+            s.push_byte('0' + (r / k % 10).to_u8())
+            k = k / 10
+        }
+    }
+    s.to_str() catch { _ => "" }
+}
+
+/// At most `d` digits after the point, without closing zeros.
+pub fn short(x: f64, d: u64) -> str {
+    let s = fixed(x, d)
+    if d == 0 { return s }
+    let n = s.len()
+    while s.byte(n - 1) == '0' { n -= 1 }
+    if s.byte(n - 1) == '.' { n -= 1 }
+    s[0..n].clone()
+}
+
+/// Three digits or so: enough to read on a picture.
+pub fn read(x: f64) -> str {
+    let a = std.f64.abs(x)
+    if a >= 100.0 || x == std.f64.floor(x) { fixed(x, 0) } else if a < 10.0 { fixed(x, 2) } else { fixed(x, 1) }
+}
+
+pub fn joined(parts: Vec<str>, by: str) -> str {
+    let s = ""
+    for p in parts {
+        if p.len() == 0 { continue }
+        if s.len() > 0 { s.push(by) }
+        s.push(p)
+    }
+    s
+}
+
+/// Orders written elsewhere, as they are.
+pub fn Out.raw(mut o: Out, s: std.bytes.Bytes) {
+    o.comma()
+    o.text.push_bytes(s)
+}
+
+/// Orders written elsewhere, with their numbers.
+pub fn Out.join(mut o: Out, more: Out) {
+    if o.floats.len() == 0 {
+        o.raw(more.text)
+        for x in more.floats { o.floats.push(x) }
+        return
+    }
+    // Shift the places in the side list by what is already there.
+    o.comma()
+    let b = more.text.view_of()
+    let i: u64 = 0
+    while i < b.len() {
+        if i + 6 < b.len() && b[i..i + 6].eq(b"\\u0001") {
+            o.text.push_bytes(b[i..i + 6])
+            i += 6
+            let n: u64 = 0
+            while b[i] != '"' {
+                n = n * 10 + (b[i] - '0').to_u64()
+                i += 1
+            }
+            o.text.push_u64(n + o.floats.len())
+        } else {
+            o.text.push_byte(b[i])
+            i += 1
+        }
+    }
+    for x in more.floats { o.floats.push(x) }
+}

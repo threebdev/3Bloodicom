@@ -1,0 +1,132 @@
+namespace bloodicom
+
+// Uncompressed and run-length pixel data, and the final step every grayscale codec shares:
+// stored values become u16 with signed data shifted up by 32768, so one lookup table serves all.
+
+/// What the stored bits mean.
+@derive(Copy)
+pub struct Store {
+    pub alloc: u64
+    pub stored: u64
+    pub high: u64
+    pub signed: bool
+}
+
+/// (right shift, mask, sign bit, bias) for turning a raw 16-bit word into our u16.
+@inline(always)
+priv fn Store.plan(s: Store) -> (u16, u16, u16, u16) {
+    let shift = (s.high + 1 - s.stored).to_u16()
+    let mask = if s.stored >= 16 { 0xFFFFu16 } else { ((1u32 << s.stored.to_u32()) - 1).to_u16() }
+    if s.signed {
+        let sign = (1u32 << (s.stored - 1).to_u32()).to_u16()
+        return (shift, mask, sign, (32768u32 - sign.to_u32()).to_u16())
+    }
+    (shift, mask, 0, 0)
+}
+
+@inline(always)
+priv fn fix(v: u16, p: (u16, u16, u16, u16)) -> u16 { (((v >> p.0) & p.1) ^ p.2) + p.3 }
+
+/// Apply mask, sign and bias in place after a compressed decoder.
+pub fn settle(s: Store, mut px: [u16]) {
+    let p = s.plan()
+    if !s.signed && s.stored == 16 { return }
+    let n = px.len()
+    let i: u64 = 0
+    let sh = std.simd.u16x16.splat(p.0)
+    let m = std.simd.u16x16.splat(p.1)
+    let x = std.simd.u16x16.splat(p.2)
+    let a = std.simd.u16x16.splat(p.3)
+    while i + 16 <= n {
+        std.simd.u16x16.store_slice((((std.simd.u16x16.load_slice(px, i) >> sh) & m) ^ x) + a, mut px, i)
+        i += 16
+    }
+    while i < n {
+        px[i] = fix(px[i], p)
+        i += 1
+    }
+}
+
+/// Uncompressed samples.
+pub fn raw(d: [u8], s: Store, big: bool, mut out: [u16]) fails { Bad } {
+    let n = out.len()
+    let p = s.plan()
+    if s.alloc == 8 {
+        if d.len() < n { fail .Truncated }
+        for i in 0..n { out[i] = fix(d[i].to_u16(), p) }
+        return
+    }
+    if s.alloc != 16 { fail .UnsupportedPixels }
+    if d.len() < n * 2 { fail .Truncated }
+    let i: u64 = 0
+    if !big {
+        let sh = std.simd.u16x16.splat(p.0)
+        let m = std.simd.u16x16.splat(p.1)
+        let x = std.simd.u16x16.splat(p.2)
+        let a = std.simd.u16x16.splat(p.3)
+        while i + 16 <= n {
+            let v = std.simd.u16x16.load(d, i * 2)
+            std.simd.u16x16.store_slice((((v >> sh) & m) ^ x) + a, mut out, i)
+            i += 16
+        }
+        while i < n {
+            out[i] = fix(d[2 * i].to_u16() | (d[2 * i + 1].to_u16() << 8), p)
+            i += 1
+        }
+    } else {
+        while i < n {
+            out[i] = fix(d[2 * i + 1].to_u16() | (d[2 * i].to_u16() << 8), p)
+            i += 1
+        }
+    }
+}
+
+/// DICOM RLE: a 64-byte header, then one PackBits run per byte plane, high byte first.
+pub fn rle(d: [u8], n: u64, nc: u64, bytes: u64, mut out: [u16]) fails { Bad } {
+    if d.len() < 64 { fail .Truncated }
+    if out.len() < n * nc { fail .BufferTooSmall }
+    let segs = u32_at(d, 0, false).to_u64()
+    if bytes == 0 || bytes > 2 || segs != nc * bytes || segs > 15 { fail .UnsupportedCodec }
+    for c in 0..nc {
+        for k in 0..bytes {
+            let g = c * bytes + k
+            let from = u32_at(d, 4 + 4 * g, false).to_u64()
+            let to = if g + 1 < segs { u32_at(d, 8 + 4 * g, false).to_u64() } else { d.len() }
+            if from < 64 || from > to || to > d.len() { fail .BadCodec }
+            let low = k + 1 == bytes
+            plane(d[from..to], n, nc, c, bytes == 1, low, mut out)?
+        }
+    }
+}
+
+priv fn plane(d: [u8], n: u64, step: u64, first: u64, only: bool, low: bool, mut out: [u16]) fails { Bad } {
+    let at: u64 = 0
+    let x: u64 = 0
+    while x < n {
+        if at >= d.len() { fail .Truncated }
+        let c = d[at].to_u64()
+        at += 1
+        if c == 128 { continue }
+        if c < 128 {
+            let run = std.num.min(c + 1, n - x)
+            if at + run > d.len() { fail .Truncated }
+            for i in 0..run {
+                let v = d[at + i].to_u16()
+                let o = first + (x + i) * step
+                out[o] = if only { v } else if low { out[o] | v } else { v << 8 }
+            }
+            at += c + 1
+            x += run
+        } else {
+            if at >= d.len() { fail .Truncated }
+            let v = d[at].to_u16()
+            at += 1
+            let run = std.num.min(257 - c, n - x)
+            for i in 0..run {
+                let o = first + (x + i) * step
+                out[o] = if only { v } else if low { out[o] | v } else { v << 8 }
+            }
+            x += run
+        }
+    }
+}

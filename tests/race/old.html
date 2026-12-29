@@ -1,0 +1,7 @@
+<!DOCTYPE html><meta charset=utf-8><style>html,body{margin:0;height:100%}#v{width:100%;height:100%}</style><div id=v></div><script src=old/dicomParser.min.js></script><script src=old/cornerstone.min.js></script><script src=old/cornerstoneWADOImageLoader.min.js></script><script>
+(async () => { const C = cornerstone, L = cornerstoneWADOImageLoader; L.external.cornerstone = C; L.external.dicomParser = dicomParser;
+L.webWorkerManager.initialize({ maxWebWorkers: 4, startWebWorkersOnDemand: true, taskConfiguration: { decodeTask: { initializeCodecsOnStartup: false } } });
+const el = document.getElementById('v'); C.enable(el); const shown = () => new Promise(r => el.addEventListener('cornerstoneimagerendered', r, { once: true }));
+self.openFile = async f => { const t = performance.now(), id = L.wadouri.fileManager.add(f), im = await C.loadImage(id), s = shown(); C.displayImage(el, im); await s; await new Promise(requestAnimationFrame); return { ms: performance.now() - t }; };
+self.openSeries = async fs => { const t = performance.now(), ids = fs.map(f => L.wadouri.fileManager.add(f)), go = async i => { const im = await C.loadAndCacheImage(ids[i]), s = shown(); C.displayImage(el, im); await s; }; await go(ids.length >> 1); const first = performance.now() - t, t1 = performance.now(); for (let i = 0; i < ids.length; i++) await go(i); return { first, pass: (performance.now() - t1) / ids.length }; };
+self.up = true; })().catch(e => { self.upErr = String(e.stack || e); });</script>

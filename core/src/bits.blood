@@ -1,0 +1,211 @@
+namespace bloodicom
+
+// The JPEG-family bit reader: 64-bit buffer, left aligned, FF00 stuffing removed on the way in.
+
+@derive(Copy)
+struct Bits {
+    bb: u64
+    bc: u64
+    at: u64
+    /// Zero bytes handed out past the end of the scan (any consumed one means a truncated file), and, from
+    /// bit 32 up, how many impossible codes were met.
+    pad: u64
+}
+
+fn Bits.new(at: u64) -> Bits { Bits { bb: 0, bc: 0, at, pad: 0 } }
+
+/// Top the buffer up to at least 56 bits. Eight bytes at once unless an FF is among them.
+@inline(always)
+@overflow(wrap)
+fn Bits.refill(mut b: Bits, d: [u8]) {
+    if b.at + 8 <= d.len() {
+        let w = std.bytes.load_u64_be(d, b.at)
+        let n = w ^ 0xFFFF_FFFF_FFFF_FFFF
+        if (n.wrapping_sub(0x0101_0101_0101_0101) & w & 0x8080_8080_8080_8080) == 0 {
+            b.bb |= w >> (b.bc & 63)
+            b.at += (63 - (b.bc & 63)) >> 3
+            b.bc |= 56
+            return
+        }
+    }
+    b.refill_slow(d)
+}
+
+@inline(never)
+fn Bits.refill_slow(mut b: Bits, d: [u8]) {
+    while b.bc < 56 {
+        let byte: u64 = 0
+        if b.at < d.len() {
+            byte = d[b.at].to_u64()
+            if byte == 0xFF {
+                let next: u8 = if b.at + 1 < d.len() { d[b.at + 1] } else { 0xD9 }
+                if next == 0 {
+                    b.at += 2
+                } else {
+                    // A marker: stay on it and feed zeros.
+                    byte = 0
+                    b.pad += 1
+                }
+            } else {
+                b.at += 1
+            }
+        } else {
+            b.pad += 1
+        }
+        b.bb |= byte << (56 - b.bc)
+        b.bc += 8
+    }
+}
+
+@inline(always)
+fn Bits.take(mut b: Bits, n: u64) -> u64 {
+    // Split shift so n = 0 works.
+    let v = (b.bb >> 1) >> ((63 - n) & 63)
+    b.bb = b.bb << (n & 63)
+    b.bc -= n
+    v
+}
+
+/// True if the decoder used bits that were not in the file.
+fn Bits.overrun(b: Bits) -> bool { (b.pad & 0xFFFF_FFFF) * 8 > b.bc }
+
+/// Codes that are in no table. One or two come from odd encoders, more mean damage.
+fn Bits.bad_codes(b: Bits) -> u64 { b.pad >> 32 }
+
+/// Move to just after the next RSTn marker (restart interval), or report a bad scan.
+fn Bits.restart(mut b: Bits, d: [u8]) fails { Bad } {
+    let at = b.at
+    // The buffer may already hold whole bytes before the marker only if the scan is damaged.
+    while at + 1 < d.len() {
+        if d[at] == 0xFF && d[at + 1] >= 0xD0 && d[at + 1] <= 0xD7 {
+            let bad = b.pad >> 32
+            b = Bits.new(at + 2)
+            b.pad = bad << 32
+            return
+        }
+        if d[at] == 0xFF && d[at + 1] != 0 && d[at + 1] != 0xFF { fail .BadCodec }
+        at += 1
+    }
+    fail .Truncated
+}
+
+const LB: u64 = 12
+
+/// Huffman table. `fast` resolves a whole difference (code and its extra bits) in one look when both fit in
+/// 12 bits: value << 16 | total bits. Otherwise the low byte is 0 and bits 8..12 hold the
+/// code length, bits 16.. the symbol; an all-zero entry means a code longer than 12 bits.
+struct Huff {
+    fast: [i32; 4096]
+    syms: [u32; 4096]
+    maxcode: [i64; 18]
+    valptr: [i64; 18]
+    mincode: [i64; 18]
+    vals: [u8; 256]
+    ready: bool
+}
+
+fn Huff.empty() -> Huff {
+    Huff {
+        fast: [0i32; 4096],
+        syms: [0u32; 4096],
+        maxcode: [-1i64; 18],
+        valptr: [0i64; 18],
+        mincode: [0i64; 18],
+        vals: [0u8; 256],
+        ready: false,
+    }
+}
+
+/// Sign-extend an `s`-bit JPEG magnitude.
+@inline(always)
+fn extend(v: u64, s: u64) -> i32 {
+    if s == 0 { return 0 }
+    let x = v.to_i32()
+    if (v >> (s - 1)) == 0 { x - ((1i32 << s.to_i32()) - 1) } else { x }
+}
+
+/// Read one DHT table body (after class/id byte). Returns bytes used.
+fn Huff.read(mut h: Huff, d: [u8], at: u64, end: u64) -> u64 fails { Bad } {
+    if at + 16 > end || end > d.len() { fail .BadCodec }
+    let n: u64 = 0
+    for i in 0..16u64 { n += d[at + i].to_u64() }
+    if n > 256 || at + 16 + n > end { fail .BadCodec }
+    for i in 0..4096u64 {
+        h.fast[i] = 0
+        h.syms[i] = 0
+    }
+    for i in 0..n { h.vals[i] = d[at + 16 + i] }
+    let code: i64 = 0
+    let k: i64 = 0
+    for l in 1..17u64 {
+        let c = d[at + l - 1].to_i64()
+        h.valptr[l] = k
+        h.mincode[l] = code
+        if c > 0 {
+            if code + c > (1i64 << l.to_i64()) { fail .BadCodec }
+            h.maxcode[l] = code + c - 1
+            if l <= LB {
+                for j in 0..c {
+                    let s = h.vals[(k + j).to_u64() & 255].to_u32()
+                    let first = ((code + j) << (LB - l).to_i64()).to_u64()
+                    let span = 1u64 << (LB - l)
+                    for q in 0..span {
+                        h.syms[(first + q) & 4095] = (s << 8) | l.to_u32()
+                    }
+                }
+            }
+            code += c
+            k += c
+        } else {
+            h.maxcode[l] = -1
+        }
+        code = code << 1
+    }
+    // Lossless differences: symbol s means s more bits (16 means none, value 32768).
+    for i in 0..4096u64 {
+        let e = h.syms[i]
+        if e == 0 { continue }
+        let l = (e & 255).to_u64()
+        let s = (e >> 8).to_u64()
+        if s == 16 {
+            h.fast[i] = (32768i32).wrapping_mul(65536) | l.to_i32()
+        } else if s < 16 && l + s <= LB {
+            let v = (i >> (LB - l - s)) & ((1u64 << s) - 1)
+            h.fast[i] = extend(v, s).wrapping_mul(65536) | (l + s).to_i32()
+        }
+    }
+    h.ready = true
+    16 + n
+}
+
+/// Decode one symbol.
+@inline(always)
+fn Huff.symbol(h: Huff, mut b: Bits) -> u32 {
+    let e = h.syms[(b.bb >> 52) & 4095]
+    if e != 0 {
+        let l = (e & 63).to_u64()
+        b.bb = b.bb << l
+        b.bc -= l
+        return e >> 8
+    }
+    h.symbol_slow(mut b)
+}
+
+@inline(never)
+fn Huff.symbol_slow(h: Huff, mut b: Bits) -> u32 {
+    let code: i64 = 0
+    for l in 1..17u64 {
+        code = (b.bb >> (64 - l)).to_i64()
+        if h.maxcode[l] >= 0 && code <= h.maxcode[l] && code >= h.mincode[l] {
+            b.bb = b.bb << l
+            b.bc -= l
+            return h.vals[(h.valptr[l] + code - h.mincode[l]).to_u64() & 255].to_u32()
+        }
+    }
+    // Not a code. Skip 17 bits and carry on with nothing, as the IJG decoder does: some old encoders
+    // write such codes in otherwise good files. The caller limits how many it accepts.
+    b.bb = b.bb << 17
+    b.bc -= 17
+    b.pad += 1u64 << 32
+    0
+}

@@ -1,0 +1,30 @@
+Moving three planes, `node planes.mjs 5`, 29 December 2026, 4 cloud cores, no graphics card. Every line is one opening: the middle of 20 steps in ms.
+told: the engine says that the step is drawn. read: its three pictures can be read. The first five openings of each are those behind the README's 26 against 43.
+
+About 03:50 UTC
+ours     {"told":21.4,"read":26.8,"pictures":20,"points":478162}
+cs3d-gl  {"told":4.4,"read":45,"pictures":20,"points":480000}
+cs3d-gl  {"told":4.1,"read":44.3,"pictures":20,"points":480000}
+ours     {"told":19.4,"read":24.8,"pictures":20,"points":478162}
+ours     {"told":21.2,"read":25.4,"pictures":20,"points":478162}
+cs3d-gl  {"told":4,"read":42.9,"pictures":20,"points":480000}
+cs3d-gl  {"told":4.1,"read":39.8,"pictures":20,"points":480000}
+ours     {"told":20.2,"read":26.2,"pictures":20,"points":478162}
+ours     {"told":21.1,"read":30.1,"pictures":20,"points":478162}
+cs3d-gl  {"told":4.5,"read":41.6,"pictures":20,"points":480000}
+middle ours 26.2 ms per step, n 5
+middle cs3d-gl 42.9 ms per step, n 5
+
+04:35 UTC, again
+ours     {"told":24.3,"read":28.2,"pictures":20,"points":478162}
+cs3d-gl  {"told":4.5,"read":40,"pictures":20,"points":480000}
+cs3d-gl  {"told":4.5,"read":40.7,"pictures":20,"points":480000}
+ours     {"told":21.9,"read":24.1,"pictures":20,"points":478162}
+ours     {"told":22,"read":25.8,"pictures":20,"points":478162}
+cs3d-gl  {"told":4.3,"read":38.4,"pictures":20,"points":480000}
+cs3d-gl  {"told":3.9,"read":36.3,"pictures":20,"points":480000}
+ours     {"told":21.6,"read":24.8,"pictures":20,"points":478162}
+ours     {"told":20.5,"read":22.8,"pictures":20,"points":478162}
+cs3d-gl  {"told":4.1,"read":36.2,"pictures":20,"points":480000}
+middle ours 24.8 ms per step, n 5
+middle cs3d-gl 38.4 ms per step, n 5

@@ -1,0 +1,234 @@
+namespace bloodicom
+
+// Pictures and volumes that stay open: decoded once, drawn many times.
+
+/// One decoded picture at one size.
+struct Level {
+    px: Vec<u16>
+    w: u64
+    h: u64
+}
+
+/// A frame ready to be drawn at any zoom, turn and brightness.
+pub struct Painter {
+    /// The file's header, for windows and tables.
+    head: Vec<u8>
+    doc: Doc
+    groups: Groups
+    pub info: Info
+    frame: u64
+    /// Full size first, then halves, made when a zoom first needs them.
+    levels: Vec<Level>
+    /// Windows made from the pixels: most of the values, and all of them.
+    pub auto: Voi
+    pub full: Voi
+    /// The brightness to start with.
+    pub first: Voi
+    lut: Vec<u8>
+    lut_for: Option<Voi>
+    /// 1 where the file's own overlays are; empty without overlays.
+    mask: Vec<u8>
+}
+
+const COLOUR_VOI: Voi = Voi { center: 128.0, width: 256.0 }
+
+/// `px` is the decoded frame, or empty to have it decoded here.
+pub fn Painter.new(d: [u8], frame: u64, move px: Vec<u16>) -> Painter fails { Bad } {
+    let doc = parse(d)?
+    let f = doc.info(d)?
+    let groups = doc.groups()
+    if frame >= f.frames { fail .FrameOutOfRange }
+    let n = f.w * f.h * f.nc
+    if px.len() == 0 {
+        px = Vec.filled<u16>(n, 0)
+        decode(d, doc, frame, mut px)?
+    }
+    if px.len() != n { fail .BufferTooSmall }
+    let looks = Looks { auto: COLOUR_VOI, full: COLOUR_VOI, first: COLOUR_VOI }
+    if f.nc == 1 {
+        looks = doc.looks(d, groups, frame, f, px)
+    } else {
+        to_8(f.depth(), mut px)
+    }
+    let mask: Vec<u8> = []
+    if doc.overlays(d, f).len() > 0 {
+        mask = Vec.filled<u8>(f.w * f.h, 0)
+        let _ = overlay_mask(d, doc, frame, mut mask) catch { _ => {
+            mask = []
+            0u64
+        } }
+    }
+    let end = if doc.pix_at > 0 && doc.pix_at < d.len() { doc.pix_at } else { d.len() }
+    let w = f.w
+    let h = f.h
+    Painter { head: std.slice.to_vec(d[0..end]), doc, groups, info: f, frame, levels: [Level { px, w, h }], auto: looks.auto, full: looks.full, first: looks.first, lut: [], lut_for: .None, mask }
+}
+
+priv fn same(a: Voi, b: Voi) -> bool { a.center == b.center && a.width == b.width && a.kind == b.kind && a.table == b.table && a.invert == b.invert }
+
+/// Draw into `out`. `m` takes a screen point to a picture point: u = m0 x + m1 y + m2, v = m3 x + m4 y + m5.
+pub fn Painter.draw(mut p: Painter, m: [f64], cw: u64, ch: u64, voi: Voi, overlays: bool, mut out: [u32]) fails { Bad } {
+    if m.len() < 6 { fail .BufferTooSmall }
+    if p.info.nc == 1 && !(p.lut_for is .Some(v) && same(v, voi)) {
+        if p.lut.len() == 0 { p.lut = Vec.filled<u8>(65536, 0) }
+        p.doc.build_lut(p.head, p.groups, p.frame, p.info, p.doc.asked(p.head, voi, p.first), mut p.lut)?
+        p.lut_for = .Some(voi)
+    }
+    // The smallest level that still has a pixel for every screen pixel, with 1% to spare.
+    let s = std.f64.sqrt(m[0] * m[0] + m[3] * m[3]) * 1.00695555
+    let k: u64 = 0
+    while s >= 2.0 && k < 12 {
+        s = s / 2.0
+        k += 1
+    }
+    while p.levels.len() <= k {
+        let a = p.levels[p.levels.len() - 1]
+        if a.w < 64 || a.h < 64 { break }
+        let w = (a.w + 1) / 2
+        let h = (a.h + 1) / 2
+        let px = Vec.filled<u16>(w * h * p.info.nc, 0)
+        half(a.px, a.w, a.h, p.info.nc, mut px)?
+        p.levels.push(Level { px, w, h })
+    }
+    let l = p.levels[std.num.min(k, p.levels.len() - 1)]
+    let sx = l.w.to_f64() / p.info.w.to_f64()
+    let sy = l.h.to_f64() / p.info.h.to_f64()
+    draw(l.px, l.w, l.h, p.info.nc, p.lut, [m[0] * sx, m[1] * sx, m[2] * sx, m[3] * sy, m[4] * sy, m[5] * sy], 0xFF00_0000, cw, ch, mut out)?
+    if overlays && p.mask.len() > 0 { draw_mask(p.mask, p.info.w, p.info.h, m, 0xFF4D_D5FF, cw, ch, mut out)? }
+}
+
+/// Stored and real value under a picture point; `.None` outside and on colour pictures.
+pub fn Painter.value(p: Painter, x: f64, y: f64) -> Option<(f64, f64)> {
+    if p.info.nc != 1 || !(x >= 0.0 && y >= 0.0 && x < p.info.w.to_f64() && y < p.info.h.to_f64()) { return .None }
+    let raw = p.levels[0].px[y.to_u64() * p.info.w + x.to_u64()].to_f64()
+    let s = if p.info.store.signed { raw - 32768.0 } else { raw }
+    .Some((s, p.doc.modality(p.head, p.groups, p.frame, p.info.store.signed, s)))
+}
+
+/// One slice as a block needs it: its place, its rescale and the values it can hold.
+@derive(Copy)
+pub struct Layer {
+    pub slice: Slice
+    pub slope: f64
+    pub intercept: f64
+    pub bits: u64
+    pub signed: bool
+    /// Large stored values are dark (MONOCHROME1).
+    pub dark_up: bool = false
+}
+
+/// Slices as one solid block. Values are kept as 16 bits: `base + step * v`.
+pub struct Block {
+    pub grid: Grid
+    vox: Vec<u16>
+    pub step: f64
+    pub base: f64
+    dark_up: bool
+    lut: Vec<u8>
+    lut_for: Option<Voi>
+}
+
+/// How a cut is wanted.
+@derive(Copy)
+pub struct View {
+    /// The patient point in the middle of the output, and the directions of its rows and columns.
+    pub at: [f64; 3]
+    pub right: [f64; 3]
+    pub down: [f64; 3]
+    /// Size of an output pixel.
+    pub mm: f64
+    /// Thickness of the layer that is merged, and how (0 mean, 1 largest, 2 smallest).
+    pub slab: f64 = 0.0
+    pub mode: u32 = 1
+    /// Colour outside the block.
+    pub back: u32 = 0xFF00_0000
+}
+
+/// `s` must be one stack from `arrange`, in order. Fill it with `add`.
+pub fn Block.new(s: [Layer]) -> Block fails { Bad } {
+    if s.len() < 3 { fail .NoSeries }
+    let places: Vec<Slice> = []
+    let lo = std.f64.INFINITY
+    let hi = 0.0 - lo
+    let one = true
+    for x in s {
+        places.push(x.slice)
+        let span = std.f64.from_bits((1023 + x.bits) << 52)
+        let a = if x.signed { 0.0 - span / 2.0 } else { 0.0 }
+        let p = a * x.slope + x.intercept
+        let q = (a + span - 1.0) * x.slope + x.intercept
+        lo = std.num.min(lo, std.num.min(p, q))
+        hi = std.num.max(hi, std.num.max(p, q))
+        if x.slope != s[0].slope || x.intercept != s[0].intercept { one = false }
+    }
+    let grid = grid(places)?
+    let k = std.f64.abs(s[0].slope)
+    let step = if one && k * 65535.0 >= hi - lo { k } else { std.num.max((hi - lo) / 65535.0, 1e-12) }
+    let n = grid.w * grid.h * grid.n
+    Block { grid, vox: Vec.filled<u16>(n, 0), step, base: lo, dark_up: s[0].dark_up, lut: [], lut_for: .None }
+}
+
+/// Decode slice `i` into its place.
+pub fn Block.add(mut b: Block, i: u64, d: [u8], frame: u64) fails { Bad } {
+    b.add_run(i, d, frame, 1, false)?
+}
+
+/// Decode `count` neighbouring frames of one file into the slices from `i` on; `back` when the frames run the other way.
+pub fn Block.add_run(mut b: Block, i: u64, d: [u8], frame: u64, count: u64, back: bool) fails { Bad } {
+    if i >= b.grid.n || count > b.grid.n - i || (back && count > frame + 1) { fail .FrameOutOfRange }
+    let doc = parse(d)?
+    let f = doc.info(d)?
+    if f.nc != 1 { fail .UnsupportedPixels }
+    if f.w != b.grid.w || f.h != b.grid.h { fail .BufferTooSmall }
+    let n = f.w * f.h
+    let g = doc.groups()
+    for k in 0..count {
+        let from = (i + k) * n
+        let at = if back { frame - k } else { frame + k }
+        decode(d, doc, at, mut b.vox.slice_mut(from, from + n))?
+        settle_volume(doc, d, g, at, f, b.step, b.base, mut b.vox.slice_mut(from, from + n))
+    }
+}
+
+priv fn unit(v: [f64; 3]) -> [f64; 3] {
+    let l = std.f64.sqrt(dot(v, v))
+    if l == 0.0 { return v }
+    [v[0] / l, v[1] / l, v[2] / l]
+}
+
+pub fn Block.cut(mut b: Block, v: View, cw: u64, ch: u64, voi: Voi, mut out: [u32]) fails { Bad } {
+    if !(b.lut_for is .Some(o) && same(o, voi)) {
+        if b.lut.len() == 0 { b.lut = Vec.filled<u8>(65536, 0) }
+        let shade = voi
+        shade.invert = voi.invert != b.dark_up
+        volume_lut(b.step, b.base, shade, mut b.lut)?
+        b.lut_for = .Some(voi)
+    }
+    let r = unit(v.right)
+    let d = unit(v.down)
+    let gap = std.num.min(b.grid.row, std.num.min(b.grid.col, b.grid.step))
+    let layers: u64 = if v.slab > gap { std.num.min(std.f64.floor(v.slab / gap + 0.5).to_u64() + 1, 512) } else { 1 }
+    let c = Cut { at: [0.0, 0.0, 0.0], right: [0.0, 0.0, 0.0], down: [0.0, 0.0, 0.0], layers, gap: if layers > 1 { v.slab / (layers - 1).to_f64() } else { 0.0 }, mode: v.mode }
+    for k in 0..3u64 {
+        c.right[k] = r[k] * v.mm
+        c.down[k] = d[k] * v.mm
+        c.at[k] = v.at[k] - c.right[k] * (cw.to_f64() - 1.0) / 2.0 - c.down[k] * (ch.to_f64() - 1.0) / 2.0
+    }
+    cut(b.vox, b.grid, c, b.lut, v.back, cw, ch, mut out)?
+}
+
+/// Real value (HU on CT) at a patient point, or `.None` outside.
+pub fn Block.value(b: Block, p: [f64; 3]) -> Option<f64> {
+    let .Some(v) = sample(b.vox, b.grid, p) else { return .None }
+    .Some(v * b.step + b.base)
+}
+
+/// Width, height and depth in mm.
+pub fn Grid.size(g: Grid) -> [f64; 3] { [g.w.to_f64() * g.col, g.h.to_f64() * g.row, g.t[g.n - 1]] }
+
+/// The middle of the block in the patient.
+pub fn Grid.center(g: Grid) -> [f64; 3] {
+    let o = g.at
+    for k in 0..3u64 { o[k] = g.at[k] + g.right[k] * (g.w.to_f64() - 1.0) * g.col / 2.0 + g.down[k] * (g.h.to_f64() - 1.0) * g.row / 2.0 + g.normal[k] * g.t[g.n - 1] / 2.0 }
+    o
+}

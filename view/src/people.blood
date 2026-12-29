@@ -1,0 +1,229 @@
+namespace bloodicom_view
+
+// Whose pictures are these? Newborns are often called BABY, or by their mother's name and number, and twins share even the birth
+// date. So nothing is taken for one patient unless the files leave no doubt, and doubt is said on the screen.
+
+/// A name for comparing: small letters, without the signs between its parts.
+fn plain_name(name: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(lower(name)) { if c != '^' && c != ' ' && c != ',' && c != '=' && c != '.' { b.push_byte(c) } }
+    b.to_str() catch { _ => "" }
+}
+
+/// No real name: many files that have nothing to do with each other carry it.
+fn no_name(name: str) -> bool {
+    if plain_name(name) == "" { return true }
+    let t = tokens(name)
+    let all = " ${joined(t, " ")} "
+    if all.contains(" no name ") { return true }
+    for w in t { for x in ["unknown", "noname", "anonymous", "anonymized", "anonymised", "anon", "patient", "test", "none", "x", "xx", "xxx"] { if w == x { return true } } }
+    false
+}
+
+/// A name that says baby. It can stay in the files long after the child has a name of its own, and the birth date beside it may be the
+/// mother's. This list knows some languages only, so the first months do not rest on it, see `Series.known`.
+fn baby_name(name: str) -> bool { nursery(name) || loose(name) }
+
+/// Words that a newborn's name holds and a grown-up's hardly ever: right at any age. The birth date beside them is often the mother's,
+/// and asking once too often costs less than taking two babies for one.
+priv fn nursery(name: str) -> bool {
+    let t = lower(name)
+    let w = tokens(t)
+    let words = " ${joined(w, " ")} "
+    // "B/O", "B.O." and "B O" are one and the same: baby of.
+    for x in [" b o ", " b 0 ", " new born ", " recien nacido ", " rn de ", "bébé", "nouveau", " just born "] { if words.contains(x) || t.contains(x) { return true } }
+    for y in w {
+        // BABYOFMEENA, BABY1, TWIN2 and the like. Twinkle is a name.
+        for x in ["baby", "newborn", "triplet", "neonat", "bebe"] { if y.starts_with(x) { return true } }
+        for x in ["twin", "twins", "twin1", "twin2", "twin3", "twina", "twinb", "neugeborenes", "neugeborener", "babies", "bebi", "infant", "boy", "girl", "male", "female", "bb", "bg", "bo", "bof", "nb", "nn", "fch", "mch", "preemie", "nacido", "nascido", "recien", "navjat", "shishu"] { if y == x { return true } }
+    }
+    // "S/O MEENA" and "SON OF MEENA" have no name of their own, "KUMAR S/O RAMESH" has one.
+    for x in [" s o ", " d o ", " c o ", " son of ", " daughter of ", " child of ", " boy of ", " girl of ", " infant of ", " b of "] { if words.starts_with(x) { return true } }
+    for x in [" s o ", " d o ", " c o "] { if words.ends_with(x) { return true } }
+    false
+}
+
+/// Words that a newborn's name holds, and now and then a grown-up's: right in the first two years.
+priv fn loose(name: str) -> bool {
+    let t = lower(name)
+    let words = " ${joined(tokens(t), " ")} "
+    for w in [" s o ", " d o ", " c o "] { if words.contains(w) { return true } }
+    for w in tokens(t) {
+        for x in ["baba", "child", "son", "daughter", "rn"] { if w == x { return true } }
+    }
+    false
+}
+
+/// Age in days on the day of the study: from the birth date, or else from the age that the file names.
+fn Series.age(s: Series) -> Option<i64> {
+    if bloodicom.day_number(s.born) is .Some(b) { if bloodicom.day_number(s.date) is .Some(d) { return if d >= b { .Some(d - b) } else { .None } } }
+    if s.born != "" { return .None }
+    s.stated()
+}
+
+/// The age that the file names, such as 045Y, in days.
+priv fn Series.stated(s: Series) -> Option<i64> {
+    if s.years.len() != 4 { return .None }
+    let n: i64 = 0
+    let b = std.bytes.of_str(s.years)
+    for i in 0..3u64 {
+        if b[i] < '0' || b[i] > '9' { return .None }
+        n = n * 10 + (b[i] - '0').to_i64()
+    }
+    if b[3] == 'Y' { .Some(n * 365) } else if b[3] == 'M' { .Some(n * 30) } else if b[3] == 'W' { .Some(n * 7) } else if b[3] == 'D' { .Some(n) } else { .None }
+}
+
+/// A birth date that says something: not one that programs fill in when nobody typed any, which is the first of some January, not older than people get, and not at
+/// odds with the age that the same file names.
+priv fn Series.dated(s: Series) -> bool {
+    let .Some(d) = s.age() else { return false }
+    if s.born == "" { return true }
+    if s.born.ends_with("0101") || s.born == "19111111" { return false }
+    if d > 43800 { return false }
+    if s.stated() is .Some(a) { if a - d > 730 || d - a > 730 { return false } }
+    true
+}
+
+/// A number that says something: with a digit that is not zero, unlike NA or NIL, and not one digit over and over like 999.
+priv fn Series.numbered(s: Series) -> bool {
+    let b = std.bytes.of_str(s.id)
+    let some = false
+    let same = b.len() > 2
+    for c in b {
+        if c > '0' && c <= '9' { some = true }
+        if c != b[0] { same = false }
+    }
+    some && !same
+}
+
+/// In the first four months a name is nobody's own, whatever it is: it may be the mother's. One that says baby is not for two years.
+fn Series.young(s: Series) -> bool { if s.age() is .Some(d) { d < (if baby_name(s.who) { 730i64 } else { 120i64 }) } else { false } }
+
+/// Year of birth, when only the age is given.
+priv fn Series.year(s: Series) -> str {
+    if s.born != "" { return s.born.clone() }
+    let .Some(d) = s.age() else { return "" }
+    if s.date.len() != 8 { return "" }
+    "~${value(s.date[0..4].clone()) - std.f64.floor(d.to_f64() / 365.0)}"
+}
+
+/// Number, name and birth date (or age) all given, and the name a person's own: then the same three are the same patient in any study.
+priv fn Series.known(s: Series) -> bool { s.numbered() && !no_name(s.who) && !nursery(s.who) && s.dated() && !s.young() && s.year() != "" }
+
+/// Who it is, for comparing. Series with the same answer are one patient. Where the files leave a doubt, one study is one patient.
+fn Series.person_of(s: Series) -> str {
+    let who = "${s.id}|${plain_name(s.who)}|${s.year()}|${s.sex}"
+    if s.known() { return who }
+    if s.study != "" { "$who|${s.study}" } else { "$who|${s.date} ${s.time} ${s.uid}" }
+}
+
+pub fn Series.person(s: Series) -> str { s.key.clone() }
+
+@derive(Copy, Eq)
+pub enum Tie {
+    /// Surely two patients.
+    Apart
+    /// Every detail is equal, but of a baby: one, or twins.
+    Twins
+    /// The files do not tell: a name or number that was given later, a birth date typed wrong, nothing given at all.
+    Open
+}
+
+/// Do two names differ only in which child it is: "TWIN 1" and "TWIN 2", "MEENA A" and "MEENA B"? Then the files say that they are two.
+priv fn numbered_apart(a: str, b: str) -> bool {
+    let x = tokens(a)
+    let y = tokens(b)
+    if x.len() != y.len() { return false }
+    let n: u64 = 0
+    for i in 0..x.len() {
+        if x[i] == y[i] { continue }
+        let known: u64 = 0
+        for w in ["1", "2", "3", "4", "i", "ii", "iii", "iv", "a", "b", "c", "d", "first", "second", "third", "one", "two", "three", "twin1", "twin2", "twin3"] {
+            if x[i] == w { known += 1 }
+            if y[i] == w { known += 1 }
+        }
+        if known < 2 { return false }
+        n += 1
+    }
+    n == 1
+}
+
+/// Could these two, which do not count as one patient, still be the same one?
+pub fn tie(a: Series, b: Series) -> Tie {
+    if (a.sex == "M" && b.sex == "F") || (a.sex == "F" && b.sex == "M") { return .Apart }
+    if a.shared_name() && b.shared_name() && numbered_apart(a.who, b.who) { return .Apart }
+    let same: u64 = 0
+    let other: u64 = 0
+    for p in [(a.id.clone(), b.id.clone()), (a.plain_who.clone(), b.plain_who.clone()), (a.born.clone(), b.born.clone())] {
+        if p.0 == "" || p.1 == "" { continue }
+        if p.0 == p.1 { same += 1 } else { other += 1 }
+    }
+    if same == 3 && (a.young() || b.young()) { return .Twins }
+    if a.study != "" && a.study == b.study { return .Open }
+    if other == 0 || same >= 2 || (a.id != "" && a.id == b.id && (a.shared_name() || b.shared_name())) { .Open } else { .Apart }
+}
+
+priv fn Series.shared_name(s: Series) -> bool { no_name(s.who) || baby_name(s.who) || s.young() }
+
+/// The first series of each patient, in the order of the list.
+fn people_of(all: Vec<Series>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..all.len() {
+        let known = false
+        for p in out { if all[p].key == all[i].key { known = true } }
+        if !known { out.push(i) }
+    }
+    out
+}
+
+/// How the patient of a series is called beside the others: the name, and of number, birth date and sex what it takes to tell them
+/// apart. `alike`: all that is equal, so only the day and time of the study are left. `mark`: what stays open, in two words.
+pub struct Called {
+    pub name: str = ""
+    pub alike: bool = false
+    pub mark: str = ""
+}
+
+fn called(all: Vec<Series>, people: Vec<u64>, i: u64) -> Called {
+    let s = all[i]
+    let c = Called { name: s.who.clone() }
+    if people.len() < 2 { return c }
+    let (id, born, sex) = (s.who == "", s.who == "", false)
+    let open = false
+    let twins = false
+    let n: u64 = 1
+    let nth: u64 = 1
+    let still = false
+    let past = false
+    for q in people {
+        let p = all[q]
+        if p.key == s.key {
+            past = true
+            continue
+        }
+        let t = tie(p, s)
+        if t is .Open { open = true }
+        if t is .Twins { twins = true }
+        if t is .Apart && p.plain_who != s.plain_who { continue }
+        if p.id != s.id { id = true }
+        if p.born != s.born { born = true }
+        if p.id != s.id || p.born != s.born || p.plain_who != s.plain_who { continue }
+        if p.sex != s.sex {
+            sex = true
+            continue
+        }
+        c.alike = true
+        n += 1
+        if !past { nth += 1 }
+        if p.when == s.when { still = true }
+    }
+    c.name = joined([
+        if s.who == "" { "No name" } else { s.who.clone() }
+        if !id { "" } else if s.id != "" { "ID ${s.id}" } else { "no ID" }
+        if !born { "" } else if s.born != "" { "born ${day(s.born)}" } else { "no birth date" }
+        if !sex { "" } else if s.sex == "M" { "male" } else if s.sex == "F" { "female" } else { "sex not given" }
+        if still { "study $nth of $n" } else { "" }
+    ], ", ")
+    c.mark = if open { "same patient?" } else if twins { "twin?" } else { "" }
+    c
+}

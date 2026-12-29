@@ -1,0 +1,580 @@
+namespace bloodicom_view
+
+// The viewer without a page: what happens is told by hand, and the orders are read back.
+
+/// One slice as the engine reports it: rescale, scale, place, size.
+priv fn slice_row(z: f64, step: f64) -> Vec<f64> {
+    let r = Vec.filled<f64>(bloodicom.ROW, 0.0)
+    r[0] = 1.0
+    r[2] = step
+    r[3] = step
+    r[4] = 1.0
+    r[5] = 1.0
+    r[6] = -50.0
+    r[7] = -50.0
+    r[8] = z
+    r[9] = 1.0
+    r[13] = 1.0
+    r[15] = 3.0
+    r[21] = 100.0
+    r[22] = 100.0
+    r
+}
+
+priv fn texts(kind: str, name: str, number: str, agent: str, uid: str) -> str {
+    let t = Vec.filled<str>(SERIES_TEXTS, "")
+    t[0] = uid.clone()
+    t[1] = kind.clone()
+    t[2] = name.clone()
+    t[7] = number.clone()
+    t[8] = agent.clone()
+    t[9] = "1"
+    t[11] = "study"
+    t[12] = "space"
+    let s = "file.dcm\u{1e}"
+    for i in 0..SERIES_TEXTS {
+        if i > 0 { s.push("\u{1f}") }
+        s.push(t[i])
+    }
+    s
+}
+
+priv fn tell(mut v: Viewer, what: str, n: [f64], s: str) { v.call(what, n, std.bytes.of_str(s)) }
+
+/// What was ordered since the last time.
+priv fn said(mut v: Viewer) -> str {
+    let s = v.out.text.to_str() catch { _ => "" }
+    v.out = Out.new()
+    s
+}
+
+priv fn add_series(mut v: Viewer, src: f64, n: u64, gap: f64, words: str) {
+    let r: Vec<f64> = [src, 1.0, 0.0]
+    for i in 0..n { for x in slice_row(i.to_f64() * gap, 1.0) { r.push(x) } }
+    tell(mut v, "series", r, words)
+}
+
+/// Answer what place `k` waits for.
+priv fn deliver(mut v: Viewer, k: u64) {
+    let t = v.panes[k].ticket
+    let r: Vec<f64> = [k.to_f64(), t.to_f64(), v.panes[k].asked.to_f64(), 0.0, 50.0, 100.0, 0.0, 128.0, 256.0, 0.0, 50.0, 100.0, 0.0, 0.0]
+    for x in slice_facts() { r.push(x) }
+    tell(mut v, "shown", r, "a.dcm\u{1e}")
+}
+
+/// What the engine says of a slice of 100 by 100 pixels of 1 mm.
+priv fn slice_facts() -> Vec<f64> { [100.0, 100.0, 1.0, 16.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, -50.0, -50.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, 1.0, 1.0, 40.0, 400.0, 0.0, 0.0, 0.0] }
+
+priv fn study() -> Viewer {
+    let v = Viewer.new()
+    v.panes[0].w = 400.0
+    v.panes[0].h = 300.0
+    tell(mut v, "opening", [3.0], "")
+    add_series(mut v, 0.0, 10, 3.0, texts("MR", "AX T2", "2", "", "b"))
+    add_series(mut v, 1.0, 10, 3.0, texts("MR", "AX T1", "1", "", "a"))
+    add_series(mut v, 2.0, 19, 1.5, texts("MR", "AX T1 +C", "3", "Gadovist", "c"))
+    v
+}
+
+test "series are sorted by number, and the plain T1 leads" {
+    let v = study()
+    tell(mut v, "start", [], "auto")
+    assert v.series.len() == 3 && v.series[0].label == "AX T1" && v.series[2].contrast
+    assert v.series[0].plane_name() == "Axial"
+    assert v.panes.len() == 4
+    assert v.panes[0].stack == .Some(0) && v.panes[1].stack == .Some(2) && v.panes[2].stack == .Some(1) && v.panes[3].stack.is_none()
+    assert pair(v.series, .Some(0)) is .Some(p) && p.0 == 0 && p.1 == 2
+}
+
+test "linked places go to the same height in the body, not to the same number" {
+    let v = study()
+    tell(mut v, "start", [], "auto")
+    for k in 0..3u64 { deliver(mut v, k) }
+    tell(mut v, "set", [6.0], "index=")
+    assert v.panes[0].index == 6 && v.panes[1].index == 12 && v.panes[2].index == 6
+    for k in 0..3u64 { deliver(mut v, k) }
+    tell(mut v, "do", [], "link")
+    tell(mut v, "key", [], "ArrowDown")
+    assert v.panes[0].index == 7 && v.panes[1].index == 12 && v.panes[2].index == 6
+}
+
+test "only the newest wish counts while a slice is on its way" {
+    let v = study()
+    tell(mut v, "start", [], "1")
+    let first = v.panes[0].ticket
+    for _ in 0..3u64 { tell(mut v, "key", [], "ArrowDown") }
+    assert v.panes[0].ticket == first
+    let late = v.panes[0].asked
+    deliver(mut v, 0)
+    assert v.panes[0].shown == late && v.panes[0].asked == late + 3 && v.panes[0].ticket != first
+    deliver(mut v, 0)
+    assert v.panes[0].shown == late + 3 && v.panes[0].ticket == 0
+}
+
+test "a length, a mirror sign, and a scale that stays with its series" {
+    let v = study()
+    tell(mut v, "start", [], "1")
+    tell(mut v, "size", [0.0, 400.0, 400.0, 1.0], "")
+    deliver(mut v, 0)
+    tell(mut v, "do", [], "length")
+    tell(mut v, "down", [0.0, 1.0, 100.0, 200.0, 0.0], "")
+    tell(mut v, "move", [0.0, 1.0, 300.0, 200.0, 1.0], "")
+    tell(mut v, "up", [0.0, 1.0, 5.0], "")
+    // 200 screen pixels at four to a picture pixel of 1 mm.
+    assert v.panes[0].reading(v.marks(0)[0], v.known_at(0)) == "50.0 mm"
+    tell(mut v, "calibrate", [25.0], "")
+    assert v.panes[0].reading(v.marks(0)[0], v.known_at(0)) == "25.0 mm (your scale)"
+    let _ = said(mut v)
+    tell(mut v, "do", [], "flip")
+    tell(mut v, "painted", [0.0], "")
+    assert said(mut v).contains("MIRRORED")
+    tell(mut v, "pick", [1.0], "")
+    deliver(mut v, 0)
+    assert v.known_at(0) == 0.0
+}
+
+test "missing slices are noticed" {
+    let v = Viewer.new()
+    let r: Vec<f64> = [0.0, 1.0, 0.0]
+    for i in 0..12u64 { if i != 5 && i != 6 { for x in slice_row(i.to_f64() * 3.0, 1.0) { r.push(x) } } }
+    tell(mut v, "series", r, texts("MR", "AX T1", "1", "", "a"))
+    add_series(mut v, 1.0, 10, 3.0, texts("MR", "AX T2", "2", "", "b"))
+    tell(mut v, "start", [], "1")
+    assert v.series[0].gaps && !v.series[1].gaps
+}
+
+priv fn within(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+/// A slide with the brightness tool: `far` CSS pixels sideways and down, `ms` long, told every `every` ms. Gives back the window.
+priv fn slid(start: bloodicom.Voi, x: f64, y: f64, ms: f64, every: f64, mouse: bool, dpr: f64) -> bloodicom.Voi {
+    let v = study()
+    tell(mut v, "start", [], "1")
+    tell(mut v, "size", [0.0, 400.0 * dpr, 400.0 * dpr, dpr], "")
+    deliver(mut v, 0)
+    tell(mut v, "do", [], "light")
+    v.set_voi(0, start)
+    tell(mut v, "down", [0.0, 1.0, 100.0 * dpr, 100.0 * dpr, 0.0], "")
+    let n = (ms / every).to_u64()
+    for i in 1..n + 1 {
+        let part = i.to_f64() / n.to_f64()
+        tell(mut v, "move", [0.0, 1.0, (100.0 + x * part) * dpr, (100.0 + y * part) * dpr, if mouse { 1.0 } else { 0.0 }, 9000.0 + i.to_f64() * every], "")
+    }
+    tell(mut v, "up", [0.0, 1.0, 9999.0], "")
+    v.voi(0)
+}
+
+test "brightness: a slow finger tunes finely, a fast one goes far" {
+    let ct = bloodicom.Voi { center: 40.0, width: 400.0 }
+    // 20 pixels in 0.6 s, of which the first 6 only tell that it is a slide: about 1.4 % of the window.
+    let a = slid(ct, 0.0, 20.0, 600.0, 10.0, false, 1.0)
+    assert within(a.center - 40.0, 5.6, 0.3) && a.width == 400.0
+    let b = slid(ct, 20.0, 0.0, 600.0, 10.0, false, 1.0)
+    assert within(b.width - 400.0, 5.6, 0.3) && b.center == 40.0
+    // Never faster than one window in 300 pixels, and not much slower when the hand is fast.
+    let c = slid(ct, 0.0, 300.0, 200.0, 10.0, false, 1.0)
+    assert c.center - 40.0 > 280.0 && c.center - 40.0 < 400.0
+    // A mouse is quicker than a finger.
+    assert slid(ct, 0.0, 20.0, 600.0, 10.0, true, 1.0).center - 40.0 > 1.8 * (a.center - 40.0)
+}
+
+test "brightness: a tap or a trembling finger changes nothing" {
+    let ct = bloodicom.Voi { center: 40.0, width: 400.0 }
+    let a = slid(ct, 4.0, 4.0, 100.0, 10.0, false, 2.0)
+    assert a.center == 40.0 && a.width == 400.0
+}
+
+test "brightness feels the same on every kind of picture, screen and browser" {
+    let one = slid(bloodicom.Voi { center: 0.0, width: 400.0 }, 40.0, 90.0, 700.0, 10.0, false, 1.0)
+    // This picture runs from 0 to 256, so its widest window is 2560.
+    for w in [0.05f64, 3.0, 80.0, 2000.0] {
+        let t = slid(bloodicom.Voi { center: 0.0, width: w }, 40.0, 90.0, 700.0, 10.0, false, 1.0)
+        assert within(t.center / w, one.center / 400.0, 0.003) && within(t.width / w, one.width / 400.0, 0.003)
+    }
+    let sharp = slid(bloodicom.Voi { center: 0.0, width: 400.0 }, 40.0, 90.0, 700.0, 10.0, false, 3.0)
+    assert within(sharp.center, one.center, 0.5) && within(sharp.width, one.width, 0.5)
+    let often = slid(bloodicom.Voi { center: 0.0, width: 400.0 }, 40.0, 90.0, 700.0, 5.0, false, 1.0)
+    assert within(often.center, one.center, 0.1 * one.center)
+}
+
+test "nonsense from the page is ignored" {
+    let v = study()
+    let names = ["down", "up", "move", "wheel", "frame", "painted", "lens_frame", "probed", "size", "shown", "not_shown", "solid_ready", "solid_failed", "series", "focus", "slide", "do", "key", "menu", "pick", "set", "tick", "calibrate", "hide", "export", "ask", "state", "stop", "begin", "start", "resized", "opening", "left", "unread"]
+    let words = ["", "flip", "layout=6", "layout=planes", "index=", "stack=", "point=", "window=", "tool=angle", "presets", "thick", "play", "solid", "contrast", "wipe", "save", "matrix", "body", "from_body", "a", "Delete", "auto", "a\u{1e}b"]
+    let r: u32 = 3
+    for n in 0..20000u64 {
+        let x: Vec<f64> = []
+        r = r.wrapping_mul(1664525).wrapping_add(1013904223)
+        for _ in 0..((r >> 20) % 7).to_u64() {
+            r = r.wrapping_mul(1664525).wrapping_add(1013904223)
+            let q = (r >> 16) % 12
+            x.push(if q < 6 { q.to_f64() } else if q == 6 { std.f64.NAN } else if q == 7 { -1.0 } else if q == 8 { 1e300 } else if q == 9 { std.f64.INFINITY } else { (r >> 22).to_f64() })
+        }
+        r = r.wrapping_mul(1664525).wrapping_add(1013904223)
+        let what = names[((r >> 16) % 34).to_u64()]
+        tell(mut v, what, x, words[((r >> 8) % 23).to_u64()])
+        if n % 50 == 0 { for k in 0..v.panes.len() { if v.panes[k].ticket != 0 { deliver(mut v, k) } } }
+        if n % 400 == 0 { v = study() }
+        let _ = said(mut v)
+    }
+}
+
+/// A series of six slices with these texts (number in SERIES_TAGS, text).
+priv fn made(z0: f64, unsure: bool, extra: Vec<(u64, str)>) -> Series {
+    let t = Vec.filled<str>(SERIES_TEXTS, "")
+    t[0] = "u"
+    t[1] = "CT"
+    t[2] = "Chest"
+    t[9] = "P1"
+    t[11] = "S1"
+    t[12] = "1.2.3"
+    for e in extra { t[e.0] = e.1.clone() }
+    let r: Vec<f64> = []
+    for i in 0..6u64 { for x in slice_row(z0 + i.to_f64() * 3.0, 1.0) { r.push(x) } }
+    Series.new(0, r.view_of(), 1, if unsure { 1 } else { 0 }, "f.dcm", t)
+}
+
+priv fn rows_of(n: u64) -> Vec<f64> {
+    let r: Vec<f64> = []
+    for i in 0..n { for x in slice_row(i.to_f64() * 3.0, 1.0) { r.push(x) } }
+    r
+}
+
+test "contrast is said in the file's words, and only sure words count" {
+    for w in ["no", "NONE", "NO CONTRAST", "Non contrast", "none given", "without contrast", "w/o", "Plain", "NATIVE", "N", "nil", "NONE.", "no iv contrast", "UNENHANCED", "Not given", "ohne", "sans", "n/a", "--", "0"] {
+        assert given(w, "") < 0
+    }
+    for w in ["Omnipaque 300", "OMNIPAQUE", "Gadovist", "gadobutrol", "Dotarem", "100 ml Iohexol", "Contrast", "yes", "IV", "Isovue-370", "Gd-DTPA"] { assert given(w, "") > 0 }
+    for w in ["", "unknown", "see notes", "false", "X", "Non-ionic", "no Omnipaque", "oral", "IV contrast, no oral", "IV ONLY, NO ORAL", "YES, NO REACTION", "no oral", "100 ML IV NOT ORAL", "GIVEN IV, N/A ORAL"] { assert given(w, "") == 0 }
+    assert given("", "80") > 0 && given("Non-ionic", "80") > 0 && given("none", "80") == 0
+    let odd = settle([made(0.0, false, []), made(0.0, false, [(0, "v"), (8, "see notes")])])
+    assert odd[1].agent == "see notes" && !odd[1].contrast && !odd[1].plain && pair(odd, .None).is_none()
+}
+
+test "two patients are never linked or paired, whatever their files share" {
+    let a = made(0.0, false, [])
+    let b = made(0.0, false, [(0, "v"), (8, "Omnipaque"), (9, "P2")])
+    assert !shares(a, b) && pair(settle([a.clone(), b.clone()]), .None).is_none()
+    // The same patient in another study only when number, name and birth date are all there and the same.
+    assert !shares(a, made(0.0, false, [(0, "v"), (8, "Omnipaque"), (11, "S2"), (28, "20260102")]))
+    let g = made(0.0, false, [(10, "Shah^Anna"), (28, "20260101"), (32, "20200203")])
+    assert shares(g, made(0.0, false, [(0, "v"), (10, "Shah^Anna"), (28, "20260102"), (32, "20200203"), (11, "S2")]))
+    // Small places number every patient 1.
+    let d = made(0.0, false, [(9, "1"), (10, "Shah^Anna")])
+    let e = made(0.0, false, [(0, "v"), (9, "1"), (10, "Patel^Bipin"), (8, "Omnipaque")])
+    assert !shares(d, e) && d.person() != e.person() && pair(settle([d.clone(), e]), .None).is_none()
+    let f = made(0.0, false, [(0, "v"), (9, "1 "), (10, "SHAH ANNA")])
+    assert shares(d, f) && d.person() == f.person()
+}
+
+test "a series that says nothing of contrast is no plain one" {
+    let dye = made(0.0, false, [(0, "v"), (2, "Abdomen arterial"), (8, "Omnipaque 350")])
+    let quiet = made(0.0, false, [(2, "Abdomen")])
+    let later = made(0.0, false, [(2, "Abdomen venous")])
+    let plain = made(0.0, false, [(0, "w"), (2, "Abdomen 2"), (7, "3"), (8, "none")])
+    assert !quiet.plain && !quiet.contrast && plain.plain
+    // Its name may still offer it, unless that speaks of a phase; one that says "none" goes first.
+    assert pair([quiet.clone(), dye.clone()], .None) == .Some((0, 1))
+    assert pair([later, dye.clone()], .None).is_none()
+    assert pair([quiet, dye, plain], .None) == .Some((2, 1))
+}
+
+test "with several patients open every place and entry says whose it is" {
+    for layout in ["2", "planes"] {
+        let v = Viewer.new()
+        for i in 0..2u64 {
+            let t = Vec.filled<str>(SERIES_TEXTS, "")
+            t[0] = "$i"
+            t[1] = "CT"
+            t[2] = "Head"
+            t[9] = "1"
+            t[10] = if i == 0 { "Anna" } else { "Bipin" }
+            t[11] = "S$i"
+            t[12] = "space"
+            v.series.push(Series.new(i, rows_of(6), 1, 0, "f.dcm", t))
+        }
+        tell(mut v, "start", [], layout)
+        let out = said(mut v)
+        assert out.contains("Anna · Axial") && out.contains("Bipin · Axial")
+        assert v.whose(0) == "Anna" && v.whose(1) == "Bipin"
+        v.hide = true
+        assert v.whose(0) == "Patient 1" && v.whose(1) == "Patient 2"
+        v.hide = false
+        v.series[1] = made(0.0, false, [(9, "7"), (10, "Anna")])
+        v.meet()
+        assert v.whose(0) == "Anna, ID 1" && v.whose(1) == "Anna, ID 7"
+    }
+}
+
+test "names that say baby, and names that are none" {
+    for n in ["BABY", "BABY OF^MEENA", "BABYOFMEENA", "Meena^B/O", "B/0 MEENA", "B.O. MEENA", "B O MEENA", "BO^MEENA", "Baby1 Patel", "TWIN-2^MEENA", "TWIN2", "New Born^Patel", "NEWBORN", "Patel^Infant", "S/O RAMESH", "D/O RAMESH", "BB^MEENA", "Patel^Boy", "RN DE MARIA"] { assert baby_name(n) && !no_name(n) }
+    for n in ["BB MEENA", "NB MEENA", "INFANT MEENA", "SMITH^BOY", "SMITH^GIRL A", "MEENA MALE CHILD", "BO MEENA", "MEENA S/O", "B/OF MEENA", "JUST BORN MEENA", "RECEM NASCIDO MARIA"] { assert nursery(n) }
+    for n in ["KUMAR S/O RAMESH", "SON^HEUNG", "CHILD^LEE", "O^BRIEN", "RN^SMITH"] { assert !nursery(n) }
+    for n in ["", "^", "UNKNOWN", "Anonymous", "No Name", "X^X"] { assert no_name(n) }
+    for n in ["SHAH^AARAV", "Patel^Bobby", "Patel^Sonal", "Boghosian^Ann", "Doshi^Orla", "Li^Bao"] { assert !baby_name(n) && !no_name(n) }
+}
+
+/// Number, name, birth date, sex, study, study date and time.
+priv fn child(id: str, name: str, born: str, sex: str, study: str, date: str, time: str) -> Series { made(0.0, false, [(0, study.clone()), (9, id.clone()), (10, name.clone()), (32, born.clone()), (33, sex.clone()), (11, study.clone()), (28, date.clone()), (29, time.clone())]) }
+
+/// With an age in place of a birth date.
+priv fn aged(id: str, name: str, years: str, study: str, date: str) -> Series { made(0.0, false, [(0, study.clone()), (9, id.clone()), (10, name.clone()), (34, years.clone()), (11, study.clone()), (28, date.clone())]) }
+
+/// With both.
+priv fn both_ages(id: str, name: str, born: str, years: str, study: str, date: str) -> Series { made(0.0, false, [(0, study.clone()), (9, id.clone()), (10, name.clone()), (32, born.clone()), (34, years.clone()), (11, study.clone()), (28, date.clone())]) }
+
+test "newborns: what the files leave open is said, and nobody is linked on a guess" {
+    let day = "20261201"
+    // Two children in two studies; are they one patient? what stays open? how is the first one called?
+    let all: Vec<(Series, Series, bool, str, str)> = [
+        (child("", "BABY", "20261130", "", "S1", day, ""), child("", "BABY", "20261128", "", "S2", day, ""), false, "", "BABY, born 30 Nov 2026"),
+        (child("", "BABY", "", "", "S1", day, "0915"), child("", "BABY", "", "", "S2", day, "1040"), false, "same patient?", "BABY"),
+        (child("", "BABY", "", "", "S1", day, ""), child("", "BABY", "", "", "S2", day, ""), false, "same patient?", "BABY, study 1 of 2"),
+        (child("", "", "", "", "S1", "", ""), child("", "", "", "", "S2", "", ""), false, "same patient?", "No name, no ID, no birth date, study 1 of 2"),
+        (child("", "Baby", "", "", "S1", day, ""), child("", "BABY", "", "", "S2", day, ""), false, "same patient?", "Baby, study 1 of 2"),
+        // Twins under their mother's number, and under her name, in any language.
+        (child("77", "BABY OF^MEENA", "20261130", "F", "S1", day, "0915"), child("77", "BABY OF^MEENA", "20261130", "F", "S2", day, "0920"), false, "twin?", "BABY OF MEENA"),
+        (child("77", "PATEL^MEENA", "20261130", "", "S1", day, "0915"), child("77", "PATEL^MEENA", "20261130", "", "S2", "20270215", "0920"), false, "twin?", "PATEL MEENA"),
+        (child("77", "\u{aae}\u{ac0}\u{aa8}\u{abe}", "20261130", "", "S1", day, ""), child("77", "\u{aae}\u{ac0}\u{aa8}\u{abe}", "20261130", "", "S2", day, ""), false, "twin?", "\u{aae}\u{ac0}\u{aa8}\u{abe}, study 1 of 2"),
+        (child("77", "B/O MEENA", "20261130", "F", "S1", day, "0915"), child("77", "B/O MEENA", "20261130", "M", "S2", day, "0915"), false, "", "B/O MEENA, female"),
+        (child("77", "B/O MEENA TWIN 1", "20261130", "", "S1", day, ""), child("77", "B/O MEENA TWIN 2", "20261130", "", "S2", day, ""), false, "", "B/O MEENA TWIN 1"),
+        // A name that says baby can stay for a year and more.
+        (child("77", "B/O MEENA", "20251130", "F", "S1", day, "0915"), child("77", "B/O MEENA", "20251130", "F", "S2", day, "0920"), false, "twin?", "B/O MEENA"),
+        // A birth date that is not the child's: the mother's, or one that a program fills in, or one at odds with the age in the file.
+        (child("123", "B/O MEENA", "19980412", "", "S1", day, "1015"), child("123", "B/O MEENA", "19980412", "", "S2", day, "1016"), false, "same patient?", "B/O MEENA"),
+        (child("1", "BABY", "19000101", "", "S1", day, ""), child("1", "BABY", "19000101", "", "S2", "20261202", ""), false, "same patient?", "BABY"),
+        (child("0", "NEWBORN", "19700101", "", "S1", day, "0900"), child("0", "NEWBORN", "19700101", "", "S2", day, "0930"), false, "same patient?", "NEWBORN"),
+        (child("5", "SON OF^MEENA", "19980412", "", "S1", day, ""), child("5", "SON OF^MEENA", "19980412", "", "S2", "20261202", ""), false, "same patient?", "SON OF MEENA"),
+        (child("5", "PATEL^MEENA", "19000101", "", "S1", day, ""), child("5", "PATEL^MEENA", "19000101", "", "S2", "20261202", ""), false, "same patient?", "PATEL MEENA"),
+        (child("0", "PATEL^MEENA", "19980412", "", "S1", day, ""), child("0", "PATEL^MEENA", "19980412", "", "S2", "20261202", ""), false, "same patient?", "PATEL MEENA"),
+        (both_ages("5", "PATEL^MEENA", "19980412", "003D", "S1", day), both_ages("5", "PATEL^MEENA", "19980412", "004D", "S2", "20261202"), false, "same patient?", "PATEL MEENA"),
+        // The same with rarer names, dates and numbers.
+        (child("123", "MEENA BB", "19980412", "", "S1", day, "1015"), child("123", "MEENA BB", "19980412", "", "S2", day, "1016"), false, "same patient?", "MEENA BB"),
+        (child("123", "SMITH^GIRL A", "19980412", "", "S1", day, "1015"), child("123", "SMITH^GIRL A", "19980412", "", "S2", day, "1016"), false, "same patient?", "SMITH GIRL A"),
+        (child("123", "MEENA S/O", "19980412", "", "S1", day, "1015"), child("123", "MEENA S/O", "19980412", "", "S2", day, "1016"), false, "same patient?", "MEENA S/O"),
+        (child("5", "PATEL^MEENA", "19800101", "", "S1", day, ""), child("5", "PATEL^MEENA", "19800101", "", "S2", "20261202", ""), false, "same patient?", "PATEL MEENA"),
+        (child("NIL", "PATEL^MEENA", "19980412", "", "S1", day, ""), child("NIL", "PATEL^MEENA", "19980412", "", "S2", "20261202", ""), false, "same patient?", "PATEL MEENA"),
+        (child("999", "PATEL^MEENA", "19980412", "", "S1", day, ""), child("999", "PATEL^MEENA", "19980412", "", "S2", "20261202", ""), false, "same patient?", "PATEL MEENA"),
+        // Named after a week; a birth date typed wrong; a number that came later.
+        (child("77", "BABY OF^MEENA", "20261130", "", "S1", day, ""), child("77", "SHAH^AARAV", "20261130", "", "S2", day, ""), false, "same patient?", "BABY OF MEENA"),
+        (child("77", "SHAH^AARAV", "20261130", "", "S1", day, ""), child("77", "SHAH^AARAV", "20261120", "", "S2", day, ""), false, "same patient?", "SHAH AARAV, born 30 Nov 2026"),
+        (child("", "SHAH^AARAV", "20201130", "", "S1", day, ""), child("77", "SHAH^AARAV", "20201130", "", "S2", day, ""), false, "same patient?", "SHAH AARAV, no ID"),
+        (child("77", "SHAH^AARAV", "20201130", "", "S1", day, ""), child("77", "SHAH^AARAV", "", "", "S2", day, ""), false, "same patient?", "SHAH AARAV, born 30 Nov 2020"),
+        // An adult without a birth date and without an age: the files leave it open.
+        (child("A17", "SHAH^ANIL", "", "", "S1", day, ""), child("A17", "SHAH^ANIL", "", "", "S2", "20261202", ""), false, "same patient?", "SHAH ANIL"),
+        (aged("A17", "SHAH^ANIL", "003D", "S1", day), aged("A17", "SHAH^ANIL", "004D", "S2", "20261202"), false, "same patient?", "SHAH ANIL"),
+        (aged("1", "SHAH^ANIL", "045Y", "S1", day), aged("1", "SHAH^ANIL", "012Y", "S2", "20261202"), false, "same patient?", "SHAH ANIL"),
+        (child("1", "ANONYMOUS", "19700101", "", "S1", day, ""), child("1", "ANONYMOUS", "19700101", "", "S2", "20261202", ""), false, "same patient?", "ANONYMOUS"),
+        // No doubt: one patient on two days, also one called Twinkle or by age, two patients, and one study.
+        (child("77", "SHAH^AARAV", "20200630", "M", "S1", day, ""), child("77", "Shah Aarav", "20200630", "M", "S2", "20261202", ""), true, "", "SHAH AARAV"),
+        (child("9", "KUMAR S/O RAMESH", "19980412", "M", "S1", day, ""), child("9", "KUMAR S/O RAMESH", "19980412", "M", "S2", "20261202", ""), true, "", "KUMAR S/O RAMESH"),
+        (child("9", "SON^HEUNG", "19980412", "M", "S1", day, ""), child("9", "SON^HEUNG", "19980412", "M", "S2", "20261202", ""), true, "", "SON HEUNG"),
+        (both_ages("5", "PATEL^MEENA", "19980412", "028Y", "S1", day), both_ages("5", "PATEL^MEENA", "19980412", "028Y", "S2", "20261202"), true, "", "PATEL MEENA"),
+        (child("A18", "SHAH^TWINKLE", "20010203", "F", "S1", day, ""), child("A18", "SHAH^TWINKLE", "20010203", "F", "S2", "20261202", ""), true, "", "SHAH TWINKLE"),
+        (aged("A17", "SHAH^ANIL", "045Y", "S1", day), aged("A17", "SHAH^ANIL", "045Y", "S2", "20261202"), true, "", "SHAH ANIL"),
+        (child("77", "SHAH^AARAV", "20261130", "M", "S1", day, ""), child("78", "PATEL^RIYA", "20261130", "F", "S2", day, ""), false, "", "SHAH AARAV"),
+        (child("", "BABY", "", "", "S1", day, ""), child("", "BABY", "", "", "S1", day, ""), true, "", "BABY"),
+    ]
+    for (a, b, one, mark, name) in all {
+        assert (a.person() == b.person()) == one && shares(a, b) == one && tie(a, b) == tie(b, a)
+        let both = settle([a.clone(), b.clone()])
+        let people = people_of(both)
+        assert people.len() == (if one { 1u64 } else { 2 })
+        let first = called(both, people, 0)
+        let other = called(both, people, 1)
+        assert first.name == name
+        assert first.mark == mark && other.mark == mark
+        // Name, or the day and time beside it, always tell the two apart.
+        if !one { assert first.name != other.name || both[0].when != both[1].when }
+    }
+}
+
+test "one baby with a film a day: a short mark on each, and the question once at the list" {
+    let v = Viewer.new()
+    for i in 1..5u64 { v.series.push(child("123", "B/O MEENA", "20261130", "", "S$i", "2026120$i", "090000")) }
+    tell(mut v, "start", [], "4")
+    let out = said(mut v)
+    assert out.split("One baby or twins?").len() == 2 && out.split("twin?").len() == 5 && !out.contains("same patient?") && !out.contains("ID 123")
+    for i in 0..4u64 { assert v.whose(i) == "B/O MEENA, twin?" && v.title(i) == "Chest\nStudy ${i + 1} Dec 2026" }
+}
+
+test "the first file of a series does not speak for the others" {
+    // Films from the front and from the side in one series, taken with and without contrast.
+    let t = Vec.filled<str>(SERIES_TEXTS, "")
+    t[1] = "DX"
+    t[2] = "Chest"
+    t[6] = "PA"
+    t[8] = "Omnipaque"
+    let r: Vec<f64> = []
+    for _ in 0..2u64 { for x in slice_row(0.0, 1.0) { r.push(x) } }
+    assert Series.new(0, r, 1, 2, "", t).title(false) == "Chest PA"
+    let vary = ""
+    for i in 0..SERIES_TEXTS - 1 { vary.push(if i == 6 || i == 8 { "1" } else { "0" }) }
+    t[SERIES_TEXTS - 1] = vary
+    let s = Series.new(0, r, 1, 2, "", t)
+    assert s.title(false) == "Chest" && s.agent == "" && !s.contrast
+    let own = Vec.filled<str>(PICTURE_TEXTS, "")
+    own[10] = "Chest"
+    own[17] = "LL"
+    let .Some(p) = Pic.new(slice_facts().view_of(), 0, [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "secret.dcm", own) else {
+        assert false
+        return
+    }
+    assert p.title(s, false) == "Chest LL" && p.agent() == ""
+    // Every tag of the shared list is one of the series' tags.
+    for x in SHARED_TAGS.split(",") { assert SERIES_TAGS.split(",").contains(x) }
+    for x in FILM_TAGS.split(",") { assert SHARED_TAGS.split(",").contains(x) }
+    assert SERIES_TAGS.split(",").len() + 3 == SERIES_TEXTS && PICTURE_TAGS.split(",").len() + 1 == PICTURE_TEXTS
+}
+
+test "a scale set by hand comes from a line on the film on show, and lines on other films keep their own length" {
+    let v = Viewer.new()
+    let r: Vec<f64> = [0.0, 1.0, 0.0]
+    for i in 0..2u64 {
+        let one = slice_row(0.0, 1.0)
+        one[5] = 0.0
+        for x in one { r.push(x) }
+    }
+    tell(mut v, "series", r, texts("DX", "Chest", "1", "", "a"))
+    tell(mut v, "start", [], "1")
+    tell(mut v, "size", [0.0, 400.0, 400.0, 1.0], "")
+    deliver(mut v, 0)
+    v.notes[0].push(Mark { at: 0, n: 2, p: [(0.0, 0.0), (10.0, 0.0), (0.0, 0.0)] })
+    tell(mut v, "painted", [0.0], "")
+    let first = v.reads(v.notes[0][0])
+    assert first != ""
+    tell(mut v, "set", [1.0], "index=")
+    deliver(mut v, 0)
+    tell(mut v, "calibrate", [25.0], "")
+    assert v.known.len() == 0 && v.reads(v.notes[0][0]) == first
+    v.notes[0].push(Mark { at: 1, n: 2, p: [(0.0, 0.0), (10.0, 0.0), (0.0, 0.0)] })
+    tell(mut v, "calibrate", [25.0], "")
+    assert v.reads(v.notes[0][1]) == "25.0 mm (your scale)" && v.reads(v.notes[0][0]) == first
+}
+
+test "nothing of the patient before stays in the list" {
+    let v = study()
+    tell(mut v, "start", [], "1")
+    assert said(mut v).contains("AX T1 +C")
+    tell(mut v, "opening", [1.0], "")
+    let out = said(mut v)
+    assert out.contains("[\"list\",[],\"\"]") && !out.contains("AX T1")
+}
+
+test "films from different days carry their dates" {
+    let l = settle([made(0.0, false, [(28, "20230105")]), made(0.0, false, [(0, "v"), (11, "S2"), (28, "20261220")])])
+    assert l[0].title(false) == "Chest\nStudy 5 Jan 2023" && l[1].title(false) == "Chest\nStudy 20 Dec 2026"
+    let same = settle([made(0.0, false, [(28, "20230105"), (29, "081500")]), made(0.0, false, [(0, "v"), (11, "S2"), (28, "20230105"), (29, "1730")])])
+    assert same[0].title(false).ends_with("08:15") && same[1].title(false).ends_with("17:30")
+}
+
+test "a series that may mix phases says so and is no block" {
+    let v = Viewer.new()
+    let r: Vec<f64> = [0.0, 1.0, 1.0]
+    for i in 0..10u64 { for x in slice_row(i.to_f64() * 3.0, 1.0) { r.push(x) } }
+    tell(mut v, "series", r, texts("CT", "Liver", "1", "", "a"))
+    tell(mut v, "start", [], "auto")
+    assert v.series[0].unsure && !v.series[0].solid && !v.cutting() && v.building.is_none()
+    deliver(mut v, 0)
+    tell(mut v, "painted", [0.0], "")
+    assert said(mut v).contains("May mix phases")
+}
+
+test "a value is told only for the slice it was read from" {
+    let v = study()
+    tell(mut v, "start", [], "1")
+    tell(mut v, "size", [0.0, 400.0, 400.0, 1.0], "")
+    deliver(mut v, 0)
+    tell(mut v, "move", [0.0, 1.0, 100.0, 100.0, 1.0], "")
+    let id = v.panes[0].probing
+    assert id != 0
+    tell(mut v, "key", [], "ArrowDown")
+    deliver(mut v, 0)
+    tell(mut v, "probed", [0.0, id.to_f64(), 300.0], "")
+    assert v.panes[0].real.is_none() && v.panes[0].probing != id && v.panes[0].probing != 0
+    tell(mut v, "probed", [0.0, v.panes[0].probing.to_f64(), 570.0], "")
+    assert v.panes[0].real == .Some(570.0) && v.panes[0].read_at == v.stamp(0)
+    tell(mut v, "probed", [0.0, id.to_f64(), 300.0], "")
+    assert v.panes[0].real == .Some(570.0)
+    tell(mut v, "left", [0.0], "")
+    assert v.panes[0].real.is_none()
+}
+
+test "a block that nobody waits for any more is not taken" {
+    let v = study()
+    tell(mut v, "start", [], "planes")
+    let t = v.built
+    assert t != 0 && v.building.is_some()
+    tell(mut v, "set", [1.0], "layout=1")
+    assert v.building.is_none()
+    tell(mut v, "solid_ready", [0.0, t.to_f64()], "")
+    assert !v.cutting()
+}
+
+test "a new series starts with nothing of the old one" {
+    let v = study()
+    tell(mut v, "start", [], "1")
+    deliver(mut v, 0)
+    assert v.panes[0].pic.is_some()
+    tell(mut v, "pick", [1.0], "")
+    assert v.panes[0].pic.is_none() && v.panes[0].ticket != 0
+}
+
+test "an angle counts the scale of each direction, and lengths need a length" {
+    let q = Pic.new(slice_facts().view_of(), 0, [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "a", Vec.filled<str>(PICTURE_TEXTS, ""))
+    let .Some(first) = q else {
+        assert false
+        return
+    }
+    let p = first
+    p.scale.from = .Regions
+    p.regions = [bloodicom.Region { x0: 0.0, y0: 0.0, x1: 199.0, y1: 199.0, col: 0.1, row: 0.2, length: true }, bloodicom.Region { x0: 0.0, y0: 100.0, x1: 199.0, y1: 199.0, col: 0.1, row: 0.2, length: false }]
+    assert p.length((10.0, 10.0), (90.0, 10.0), 0.0) == "8.0 mm"
+    assert !p.length((10.0, 120.0), (90.0, 120.0), 0.0).contains("mm")
+    let v = Pane {}
+    p.regions = [p.regions[0]]
+    v.pic = .Some(p)
+    let m = Mark { at: 0, n: 3, p: [(110.0, 110.0), (10.0, 10.0), (110.0, 10.0)] }
+    assert v.reading(m, 0.0) == "63.4°"
+}
+
+test "files that are not shown are named with the reason" {
+    let v = Viewer.new()
+    tell(mut v, "unread", [5.0], "a.dcm\u{1f}Damaged.\u{1e}DICOMDIR\u{1f}No picture.\u{1e}.DS_Store\u{1f}No picture.\u{1e}b.dcm\u{1f}Damaged.")
+    let s = said(mut v)
+    assert s.contains("2 of 5 files are not shown. Damaged. (a.dcm, b.dcm)")
+    v.hide = true
+    tell(mut v, "unread", [5.0], "Anna.dcm\u{1f}Damaged.")
+    assert !said(mut v).contains("Anna")
+    v.hide = false
+    tell(mut v, "unread", [3.0], "a.dcm\u{1f}8 of 20 pictures of this file are missing.\u{1f}partly shown")
+    let s = said(mut v)
+    assert s.contains("8 of 20 pictures of this file are missing. (a.dcm)")
+    assert !s.contains("not shown")
+    tell(mut v, "unread", [3.0], "a.dcm\u{1f}8 of 20 pictures of this file are missing.\u{1f}partly shown\u{1e}b.dcm\u{1f}Damaged.")
+    assert said(mut v).contains("1 of 3 files is not shown. 8 of 20 pictures of this file are missing. (a.dcm) Damaged. (b.dcm)")
+}
+
+test "the rule for days and times" {
+    // Own moment, study's day and time; needed for two studies of a day, for films with the same words; what stands there, and alone.
+    let all: Vec<(str, str, str, bool, bool, str, str)> = [
+        ("120261201235000", "20261201", "2345", false, false, "1 Dec 2026", "23:50"),
+        ("120261202002000", "20261201", "2345", false, true, "2 Dec 2026 00:20", "00:20"),
+        ("120261202002000", "20261201", "2345", true, false, "2 Dec 2026 00:20", "00:20"),
+        ("", "20261201", "0800", false, true, "Study 1 Dec 2026", ""),
+        ("", "20261201", "0800", true, false, "Study 1 Dec 2026 08:00", ""),
+        ("220261201100000", "20261201", "0800", false, false, "Study 1 Dec 2026", "picture made 10:00"),
+        ("220261201100000", "20261201", "0800", false, true, "Study 1 Dec 2026, picture made 10:00", "picture made 10:00"),
+        ("220261201100000", "20261201", "0800", true, false, "Study 1 Dec 2026 08:00, picture made 10:00", "picture made 10:00"),
+        ("220261203100000", "20261201", "0800", false, false, "Study 1 Dec 2026, picture made 3 Dec 2026 10:00", "picture made 10:00"),
+        ("", "", "", false, false, "No study date", ""),
+    ]
+    for (own, date, time, hours, alike, words, alone) in all {
+        let w = When { own: own.clone(), date: date.clone(), time: time.clone() }
+        assert w.words(hours, alike) == words && w.clock() == alone
+    }
+    // A copy stands with the day of its study, whenever it was made.
+    let copy = When { own: "220261203100000", date: "20261201", time: "" }
+    let next = When { own: "120261202091000", date: "20261202", time: "" }
+    let late = When { own: "120261201235959", date: "20261201", time: "" }
+    assert copy.order() < next.order() && late.order() < next.order() && copy.order() < late.order()
+}

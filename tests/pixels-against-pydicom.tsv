@@ -1,0 +1,815 @@
+source	file	transfer syntax	result
+robyoung/dicom-test-files	data/WG04/J2KI/CT1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/CT2_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/MG1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/MR1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/MR2_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/MR3_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/MR4_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/NM1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/RG1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/RG2_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/RG3_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/SC1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/US1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/VL1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/VL2_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/VL3_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/VL4_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/VL5_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/VL6_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KI/XA1_J2KI	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/WG04/J2KR/CT1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/CT2_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/MG1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/MR1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/MR2_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/MR3_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/MR4_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/NM1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/RG1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/RG2_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/RG3_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/SC1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/US1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/VL1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/VL2_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/VL3_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/VL4_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/VL5_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/VL6_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/J2KR/XA1_J2KR	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/WG04/JLSL/CT1_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/CT2_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/MG1_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/MR1_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/MR2_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/MR3_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/MR4_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/NM1_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/RG1_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/RG2_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/RG3_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/SC1_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSL/XA1_JLSL	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/WG04/JLSN/CT1_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/CT2_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/MG1_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/MR1_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/MR2_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/MR3_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/MR4_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/NM1_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/RG1_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/RG2_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/RG3_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/SC1_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JLSN/XA1_JLSN	1.2.840.10008.1.2.4.81	same
+robyoung/dicom-test-files	data/WG04/JPLL/CT1_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/CT2_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/MG1_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/MR1_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/MR2_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/MR3_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/MR4_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/NM1_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/RG1_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/RG2_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/RG3_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/SC1_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLL/XA1_JPLL	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/WG04/JPLY/MG1_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/MR1_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/MR2_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/MR3_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/MR4_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/NM1_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/RG2_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/RG3_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/SC1_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/JPLY/XA1_JPLY	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/WG04/RLE/CT1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/CT2_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/MG1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/MR1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/MR2_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/MR3_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/MR4_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/NM1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/RG1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/RG2_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/RG3_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/SC1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/US1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/VL1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/VL2_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/VL3_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/VL4_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/VL5_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/VL6_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/WG04/RLE/XA1_RLE	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/693_J2KI.dcm	1.2.840.10008.1.2.4.91	same
+robyoung/dicom-test-files	data/pydicom/693_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/pydicom/693_UNCI.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/693_UNCR.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/CT_small.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/ExplVR_BigEnd.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/ExplVR_BigEndNoMeta.dcm		pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/ExplVR_LitEndNoMeta.dcm		pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/JPEG-LL.dcm	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/pydicom/JPEG-lossy.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+robyoung/dicom-test-files	data/pydicom/JPEG2000.dcm	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/pydicom/JPEG2000_UNC.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/JPGLosslessP14SV1_1s_1f_8b.dcm	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/pydicom/MR-SIEMENS-DICOM-WithOverlays.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/MR2_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/pydicom/MR2_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/pydicom/MR2_UNCI.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/MR2_UNCR.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/MR_small.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/MR_small_RLE.dcm	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/MR_small_bigendian.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/MR_small_expb.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/MR_small_implicit.dcm	1.2.840.10008.1.2	same
+robyoung/dicom-test-files	data/pydicom/MR_small_jp2klossless.dcm	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/pydicom/MR_small_jpeg_ls_lossless.dcm	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/pydicom/MR_small_padded.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/OBXXXX1A.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/OBXXXX1A_2frame.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/OBXXXX1A_expb.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/OBXXXX1A_expb_2frame.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/OBXXXX1A_rle.dcm	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/OBXXXX1A_rle_2frame.dcm	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/OT-PAL-8-face.dcm		same
+robyoung/dicom-test-files	data/pydicom/RG1_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/pydicom/RG1_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/pydicom/RG1_UNCI.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/RG1_UNCR.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/RG3_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/pydicom/RG3_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/pydicom/RG3_UNCI.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/RG3_UNCR.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_16bit.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_16bit_2frame.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_32bit.dcm	1.2.840.10008.1.2.1	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/SC_rgb_32bit_2frame.dcm	1.2.840.10008.1.2.1	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/SC_rgb_dcmtk_+eb+cr.dcm	1.2.840.10008.1.2.4.50	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_dcmtk_+eb+cy+n1.dcm	1.2.840.10008.1.2.4.50	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_dcmtk_+eb+cy+np.dcm	1.2.840.10008.1.2.4.50	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_dcmtk_+eb+cy+s2.dcm	1.2.840.10008.1.2.4.50	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_dcmtk_+eb+cy+s4.dcm	1.2.840.10008.1.2.4.50	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_expb.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_expb_16bit.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_expb_16bit_2frame.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_expb_2frame.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_expb_32bit.dcm	1.2.840.10008.1.2.2	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/SC_rgb_expb_32bit_2frame.dcm	1.2.840.10008.1.2.2	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/SC_rgb_gdcm2k_uncompressed.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_gdcm_KY.dcm	1.2.840.10008.1.2.4.91	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_jpeg_gdcm.dcm	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_jpeg_lossy_gdcm.dcm	1.2.840.10008.1.2.4.50	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_rle.dcm	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_rle_16bit.dcm	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_rle_16bit_2frame.dcm	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_rle_2frame.dcm	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_rle_32bit.dcm	1.2.840.10008.1.2.5	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/SC_rgb_rle_32bit_2frame.dcm	1.2.840.10008.1.2.5	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/SC_rgb_small_odd.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/SC_rgb_small_odd_jpeg.dcm	1.2.840.10008.1.2.4.50	same
+robyoung/dicom-test-files	data/pydicom/SC_ybr_full_422_uncompressed.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/SC_ybr_full_uncompressed.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/US1_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+robyoung/dicom-test-files	data/pydicom/US1_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/pydicom/US1_UNCI.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/US1_UNCR.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/badVR.dcm		pydicom cannot: unreadable ValueError
+robyoung/dicom-test-files	data/pydicom/bad_sequence.dcm	1.2.840.10008.1.2.4.70	same
+robyoung/dicom-test-files	data/pydicom/color-pl.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/color-px.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/color3d_jpeg_baseline.dcm	1.2.840.10008.1.2.4.50	same
+robyoung/dicom-test-files	data/pydicom/eCT_Supplemental.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/emri_small.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/emri_small_RLE.dcm	1.2.840.10008.1.2.5	same
+robyoung/dicom-test-files	data/pydicom/emri_small_big_endian.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/emri_small_jpeg_2k_lossless.dcm	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/pydicom/emri_small_jpeg_2k_lossless_too_short.dcm	1.2.840.10008.1.2.4.90	pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/emri_small_jpeg_ls_lossless.dcm	1.2.840.10008.1.2.4.80	same
+robyoung/dicom-test-files	data/pydicom/explicit_VR-UN.dcm	1.2.840.10008.1.2.4.90	same
+robyoung/dicom-test-files	data/pydicom/gdcm-US-ALOKA-16.dcm	1.2.840.10008.1.2	same
+robyoung/dicom-test-files	data/pydicom/gdcm-US-ALOKA-16_big.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/image_dfl.dcm	1.2.840.10008.1.2.1.99	same
+robyoung/dicom-test-files	data/pydicom/liver.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/liver_1frame.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/liver_expb.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/liver_expb_1frame.dcm	1.2.840.10008.1.2.2	same
+robyoung/dicom-test-files	data/pydicom/mlut_18.dcm	1.2.840.10008.1.2.1	same
+robyoung/dicom-test-files	data/pydicom/reportsi.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/reportsi_with_empty_number_tags.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/rtdose.dcm	1.2.840.10008.1.2	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/rtdose_1frame.dcm	1.2.840.10008.1.2	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/rtdose_expb.dcm	1.2.840.10008.1.2.2	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/rtdose_expb_1frame.dcm	1.2.840.10008.1.2.2	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/rtdose_rle.dcm	1.2.840.10008.1.2.5	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/rtdose_rle_1frame.dcm	1.2.840.10008.1.2.5	refused here: This kind of picture (32-bit, for example) is not supported.
+robyoung/dicom-test-files	data/pydicom/rtplan.dcm	1.2.840.10008.1.2	pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/rtplan_truncated.dcm	1.2.840.10008.1.2	pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/rtstruct.dcm		pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/test-SR.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+robyoung/dicom-test-files	data/pydicom/vlut_04.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Benchmark/Data/CT0070.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Benchmark/Data/Deflated.dcm	1.2.840.10008.1.2.1.99	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Benchmark/Data/GH355.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Benchmark/Data/MG.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Benchmark/Data/ct.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Benchmark/Data/mr.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Benchmark/Data/multiframe.dcm	1.2.840.10008.1.2.4.50	neither reads it
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/10200904.dcm	1.2.840.10008.1.2.5	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/1403-OB.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/4579ce94.dcm	1.2.840.10008.1.2.5	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/CR-ModalitySequenceLUT.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/CT-MONO2-16-ankle	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/CT1_J2KI	1.2.840.10008.1.2.4.91	within 1
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/DIRW0007	1.2.840.10008.1.2.4.50	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/D_CLUNIE_CT1_RLE_FRAGS.dcm	1.2.840.10008.1.2.5	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/ETIAM_video_002.dcm	1.2.840.10008.1.2.4.100	neither reads it
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/FreezePattern.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH064.dcm	1.2.840.10008.1.2.4.90	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1049_planar_0.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1146.dcm	1.2.840.10008.1.2.1	neither reads it
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1261.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1296.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1301.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1308.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH133.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1339.dcm	1.2.840.10008.1.2.4.70	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1376.dcm	1.2.840.10008.1.2.1	neither reads it
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1442.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1728.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH177_D_CLUNIE_CT1_IVRLE_BigEndian_ELE_undefinded_length.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH178.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH179B.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH184.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1876.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1891.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1905.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1941.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH195.dcm	1.2.840.10008.1.2.4.51	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1958.dcm	1.2.840.10008.1.2	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH1986.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH2218.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH223.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH227.dcm	1.2.840.10008.1.2.1.99	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH340.dcm		neither reads it
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH342.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH355.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH364.dcm	1.2.840.10008.1.2.4.80	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH487.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH538-jpeg1.dcm	1.2.840.10008.1.2.4.50	within 1
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH538-jpeg14sv1.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH610.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH626.dcm	1.2.840.10008.1.2	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/GH645.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/HasFragmentSequence.dcm	1.2.840.10008.1.2.4.50	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/IM-0001-0001-0001.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/Issue1097_FailToOpenDeflatedFileWithSQ.dcm	1.2.840.10008.1.2.1.99	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/JPEGwithIcon.dcm	1.2.840.10008.1.2.4.50	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/MOVEKNEE.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/OutOfBoundsOverlay.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/RI6XDosiGap.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/TestPattern_Palette.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/TestPattern_Palette_16.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/TestPattern_RGB.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/VL5_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/VL_Olympus1.dcm	1.2.840.10008.1.2	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrArab.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrFren.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrGB2312.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrGerm.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrGreek.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrH31.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrH32.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrHbrw.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrI2.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrJapMulti.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrJapMultiExplicitIR6.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrKoreanMulti.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrRuss.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrX1.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/charset/chrX2.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/genFile.dcm	1.2.840.10008.1.2.4.50	neither reads it
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/mr_brucker.dcm	1.2.840.10008.1.2.1	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/multiframe.dcm	1.2.840.10008.1.2.4.50	neither reads it
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/test_1847.dcm	1.2.840.10008.1.2.4.70	same
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/test_720.dcm	1.2.840.10008.1.2.4.102	neither reads it
+fo-dicom/fo-dicom	Tests/FO-DICOM.Tests/Test Data/test_SR.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+gdcmData	00191113.dcm	1.2.840.10008.1.2.4.70	pydicom cannot: ValueError
+gdcmData	012345.002.050.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	05115014-mr-siemens-avanto-syngo-with-palette-icone.dcm	1.2.840.10008.1.2.1	same
+gdcmData	05148044-mr-siemens-avanto-syngo.dcm	1.2.840.10008.1.2.1	same
+gdcmData	3E768EB7.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	ACUSON-24-YBR_FULL-RLE-b.dcm	1.2.840.10008.1.2.5	same
+gdcmData	ACUSON-24-YBR_FULL-RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	ALOKA_SSD-8-MONO2-RLE-SQ.dcm	1.2.840.10008.1.2.5	neither reads it
+gdcmData	AMIInvalidPrivateDefinedLengthSQasUN.dcm	1.2.840.10008.1.2.1	same
+gdcmData	BugGDCM2_UndefItemWrongVL.dcm	1.2.840.10008.1.2	same
+gdcmData	Bug_Siemens_PrivateIconNoItem.dcm	1.2.840.10008.1.2.4.70	refused here: The file is cut short.
+gdcmData	CR-MONO1-10-chest.dcm		same
+gdcmData	CT-MONO2-16-ankle.dcm	1.2.840.10008.1.2	same
+gdcmData	CT-MONO2-16-brain.dcm	1.2.840.10008.1.2.1	same
+gdcmData	CT-MONO2-16-chest.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	CT-MONO2-16-ort.dcm	1.2.840.10008.1.2	same
+gdcmData	CT-MONO2-8-abdo.dcm	1.2.840.10008.1.2	same
+gdcmData	CT-SIEMENS-Icone-With-PaletteColor.dcm	1.2.840.10008.1.2.1	same
+gdcmData	CT-SIEMENS-MissingPixelDataInIconSQ.dcm	1.2.840.10008.1.2	same
+gdcmData	CT_16b_signed-UsedBits13.dcm	1.2.840.10008.1.2	same
+gdcmData	DCMTK_JPEGExt_12Bits.dcm	1.2.840.10008.1.2.4.51	neither reads it
+gdcmData	DMCPACS_ExplicitImplicit_BogusIOP.dcm	1.2.840.10008.1.2.1	same
+gdcmData	DX_GE_FALCON_SNOWY-VOI.dcm	1.2.840.10008.1.2.1	same
+gdcmData	DX_J2K_0Padding.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	D_CLUNIE_CT1_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+gdcmData	D_CLUNIE_CT1_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	D_CLUNIE_CT1_JLSL.dcm	1.2.840.10008.1.2.4.80	same
+gdcmData	D_CLUNIE_CT1_JLSN.dcm	1.2.840.10008.1.2.4.81	same
+gdcmData	D_CLUNIE_CT1_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_CT1_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_CT2_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_CT2_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_MR1_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_MR1_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_MR1_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_MR2_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_MR2_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_MR2_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_MR3_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_MR3_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_MR3_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_MR4_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_MR4_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_MR4_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_NM1_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_NM1_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_NM1_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_RG1_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_RG1_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_RG2_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_RG2_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_RG2_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_RG3_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_RG3_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_RG3_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_SC1_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_SC1_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_US1_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_VL1_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_VL2_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_VL3_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_VL4_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_VL6_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	D_CLUNIE_XA1_JPLL.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	D_CLUNIE_XA1_JPLY.dcm	1.2.840.10008.1.2.4.51	pydicom cannot: RuntimeError
+gdcmData	D_CLUNIE_XA1_RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	DermaColorLossLess.dcm	1.2.840.10008.1.2.4.70	differs by up to 124
+gdcmData	ELSCINT1_JP2vsJ2K.dcm	1.2.840.10008.1.2.4.91	within 1
+gdcmData	ELSCINT1_LOSSLESS_RICE.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+gdcmData	ELSCINT1_PMSCT_RLE1.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+gdcmData	EmptyIcon_Bug417.dcm	1.2.840.10008.1.2.1	same
+gdcmData	EnhancedWithIPPPerFrameIOPShared.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	FUJI-10-MONO1-ACR_NEMA_2.dcm		same
+gdcmData	FUJI-ffff-MONO1-J2K.dcm	1.2.840.10008.1.2.4.90	neither reads it
+gdcmData	GDCMJ2K_TextGBR.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	GE_CT_With_Private_compressed-icon.dcm	1.2.840.10008.1.2.2	same
+gdcmData	GE_DLX-8-MONO2-Multiframe-Jpeg_Lossless.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	GE_DLX-8-MONO2-Multiframe.dcm	1.2.840.10008.1.2	same
+gdcmData	GE_DLX-8-MONO2-PrivateSyntax.dcm	1.2.840.113619.5.2	neither reads it
+gdcmData	GE_GENESIS-16-MONO2-Uncompressed-UnusualVR.dcm	1.2.840.10008.1.2.1	same
+gdcmData	GE_GENESIS-16-MONO2-WrongLengthItem.dcm	1.2.840.10008.1.2	pydicom cannot: no pixels
+gdcmData	GE_LOGIQBook-8-RGB-HugePreview.dcm	1.2.840.10008.1.2.1	same
+gdcmData	GE_MR_0025xx1bProtocolDataBlock.dcm	1.2.840.10008.1.2.1	same
+gdcmData	GE_MR_0025xx1bProtocolDataBlockXML.dcm	1.2.840.10008.1.2.1	same
+gdcmData	GE_RHAPSODE-16-MONO2-JPEG-Fragments.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	HardcopyColor_YBR_RCT_J2K_PC1.dcm	1.2.840.10008.1.2.4.90	differs by up to 255
+gdcmData	IM-0001-0066.CommandTag00.dcm	1.2.840.10008.1.2	same
+gdcmData	IM-0001-0066.dcm	1.2.840.10008.1.2	same
+gdcmData	ITK_GDCM124_MultiframeSecondaryCaptureInvalid.dcm	1.2.840.10008.1.2.1	same
+gdcmData	IllegalGroup2ImplicitTS.dcm	1.2.840.10008.1.2	same
+gdcmData	JDDICOM_Sample2-dcmdjpeg.dcm	1.2.840.10008.1.2.1	same
+gdcmData	JDDICOM_Sample2.dcm	1.2.840.10008.1.2.4.50	same
+gdcmData	JPEGDefinedLengthSequenceOfFragments.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	JPEGInvalidSecondFrag.dcm	1.2.840.10008.1.2.4.70	pydicom cannot: no pixels
+gdcmData	JPEGLS_CharLS_10742.dcm	1.2.840.10008.1.2.1	same
+gdcmData	JPEGLosslessSeNonZero.dcm	1.2.840.10008.1.2.4.70	neither reads it
+gdcmData	JPEGLosslessYBR_FULL_422.dcm	1.2.840.10008.1.2.4.70	within 1
+gdcmData	JPEGNote_bogus.dcm	1.2.840.10008.1.2.4.50	neither reads it
+gdcmData	JPEGNote_empty.dcm	1.2.840.10008.1.2.4.50	neither reads it
+gdcmData	JPEG_LS_InvalidEscapeSequence_COM_padding.dcm	1.2.840.10008.1.2.4.80	same
+gdcmData	JPEG_LossyYBR.dcm	1.2.840.10008.1.2.4.51	same
+gdcmData	KODAK-12-MONO1-Odd_Terminated_Sequence.dcm		same
+gdcmData	KODAK_CompressedIcon.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	LEADTOOLS_FLOWERS-16-MONO2-JpegLossless.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	LEADTOOLS_FLOWERS-16-MONO2-RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	LEADTOOLS_FLOWERS-16-MONO2-Uncompressed.dcm	1.2.840.10008.1.2.1	same
+gdcmData	LEADTOOLS_FLOWERS-24-RGB-JpegLossless.dcm	1.2.840.10008.1.2.4.70	differs by up to 255
+gdcmData	LEADTOOLS_FLOWERS-24-RGB-JpegLossy.dcm	1.2.840.10008.1.2.4.50	same
+gdcmData	LEADTOOLS_FLOWERS-24-RGB-Uncompressed.dcm	1.2.840.10008.1.2.1	same
+gdcmData	LEADTOOLS_FLOWERS-8-MONO2-JpegLossy.dcm	1.2.840.10008.1.2.4.50	same
+gdcmData	LEADTOOLS_FLOWERS-8-MONO2-RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	LEADTOOLS_FLOWERS-8-MONO2-Uncompressed.dcm	1.2.840.10008.1.2.1	same
+gdcmData	LEADTOOLS_FLOWERS-8-PAL-RLE.dcm	1.2.840.10008.1.2.5	same
+gdcmData	LEADTOOLS_FLOWERS-8-PAL-Uncompressed.dcm	1.2.840.10008.1.2.1	same
+gdcmData	LIBIDO-24-ACR_NEMA-Rectangle.dcm		neither reads it
+gdcmData	LJPEG_BuginGDCM12.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	MARCONI_MxTWin-12-MONO2-JpegLossless-ZeroLengthSQ.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	MAROTECH_CT_JP2Lossy.dcm	1.2.840.10008.1.2.4.91	within 1
+gdcmData	MEDILABInvalidCP246_EVRLESQasUN.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	MEDILABValidCP246_EVRLESQasOB.dcm	1.2.840.10008.1.2.4.80	same
+gdcmData	MITRA_CORNELL.dcm	1.2.840.10008.1.2.4.70	neither reads it
+gdcmData	MR-Brucker-CineTagging-NonSquarePixels.dcm	1.2.840.10008.1.2.1	same
+gdcmData	MR-MONO2-12-shoulder.dcm	1.2.840.10008.1.2.4.57	same
+gdcmData	MR-MONO2-16-head.dcm	1.2.840.10008.1.2	same
+gdcmData	MR-MONO2-8-16x-heart.dcm	1.2.840.10008.1.2.1	same
+gdcmData	MR-SIEMENS-DICOM-WithOverlays-extracted-overlays.dcm	1.2.840.10008.1.2.1	same
+gdcmData	MR-SIEMENS-DICOM-WithOverlays.dcm	1.2.840.10008.1.2.1	same
+gdcmData	MR16BitsAllocated_8BitsStored.dcm	1.2.840.10008.1.2.1	pydicom cannot: ValueError
+gdcmData	MR_ELSCINT1_00e1_1042_SQ_feff_00e0_Item.dcm		same
+gdcmData	MR_GE_with_Private_Compressed_Icon_0009_1110.dcm	1.2.840.10008.1.2.2	same
+gdcmData	MR_Philips-Intera_BreaksNOSHADOW.dcm	1.2.840.10008.1.2	same
+gdcmData	MR_Philips_Intera_No_PrivateSequenceImplicitVR.dcm	1.2.840.10008.1.2	same
+gdcmData	MR_Philips_Intera_PrivateSequenceExplicitVR_in_SQ_2001_e05f_item_wrong_lgt_use_NOSHADOWSEQ.dcm	1.2.840.10008.1.2.1	same
+gdcmData	MR_Philips_Intera_PrivateSequenceImplicitVR.dcm	1.2.840.10008.1.2	same
+gdcmData	MR_Philips_Intera_SwitchIndianess_noLgtSQItem_in_trueLgtSeq.dcm	1.2.840.10008.1.2.1	same
+gdcmData	MR_SIEMENS_forceLoad29-1010_29-1020.dcm		same
+gdcmData	MR_Spectroscopy_SIEMENS_OF.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+gdcmData	NM-MONO2-16-13x-heart.dcm	1.2.840.10008.1.2.1	same
+gdcmData	NM-PAL-16-PixRep1.dcm	1.2.840.10008.1.2.1	pydicom cannot: TypeError
+gdcmData	NM_Kakadu44_SOTmarkerincons.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	OT-MONO2-8-a7.dcm		same
+gdcmData	OT-PAL-8-face.dcm		same
+gdcmData	Osirix10vs8BitsStored.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	OsirixFake16BitsStoredFakeSpacing.dcm	1.2.840.10008.1.2.4.91	same
+gdcmData	PET-GE-dicomwrite-PixelDataSQUN.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	PET-GE-dicomwrite-PixelDataSQUNv2.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	PET-GE-dicomwrite-PixelDataSQUNv3.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	PHILIPS_Brilliance_ExtraBytesInOverlay.dcm	1.2.840.10008.1.2.1	same
+gdcmData	PHILIPS_GDCM12xBug.dcm	1.2.840.10008.1.2	same
+gdcmData	PHILIPS_GDCM12xBug2.dcm	1.2.840.10008.1.2	same
+gdcmData	PHILIPS_Gyroscan-12-Jpeg_Extended_Process_2_4.dcm	1.2.840.10008.1.2.4.51	within 1
+gdcmData	PHILIPS_Gyroscan-12-MONO2-Jpeg_Lossless.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	PHILIPS_Gyroscan-8-MONO2-Odd_Sequence.dcm	1.2.840.10008.1.2	same
+gdcmData	PHILIPS_Intera-16-MONO2-Uncompress.dcm	1.2.840.10008.1.2.1	same
+gdcmData	PICKER-16-MONO2-Nested_icon.dcm	1.2.840.10008.1.2	same
+gdcmData	PICKER-16-MONO2-No_DicomV3_Preamble.dcm	1.2.840.10008.1.2	same
+gdcmData	PhilipsInteraSeqTermInvLen.dcm	1.2.840.10008.1.2.1	same
+gdcmData	PrivateGEImplicitVRBigEndianTransferSyntax16Bits.dcm	1.2.840.113619.5.2	neither reads it
+gdcmData	RLEDebianBug816607Orig.dcm	1.2.840.10008.1.2.5	same
+gdcmData	RadBWLossLess.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	SC16BitsAllocated_8BitsStoredJ2K.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	SC16BitsAllocated_8BitsStoredJPEG.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	SIEMENS-12-Jpeg_Process_2_4-Lossy-a.dcm	1.2.840.10008.1.2.4.51	within 1
+gdcmData	SIEMENS-MR-RGB-16Bits.dcm	1.2.840.10008.1.2.1	same
+gdcmData	SIEMENS_CSA2.dcm	1.2.840.10008.1.2.1	same
+gdcmData	SIEMENS_GBS_III-16-ACR_NEMA_1-ULis2Bytes.dcm		pydicom cannot: AttributeError
+gdcmData	SIEMENS_ImageLocationUN.dcm	1.2.840.10008.1.2.1	same
+gdcmData	SIEMENS_MAGNETOM-12-ACR_NEMA_2-Modern.dcm		pydicom cannot: AttributeError
+gdcmData	SIEMENS_MAGNETOM-12-MONO2-FileSeq1.dcm	1.2.840.10008.1.2	same
+gdcmData	SIEMENS_MAGNETOM-12-MONO2-FileSeq3.dcm	1.2.840.10008.1.2	same
+gdcmData	SIEMENS_MAGNETOM-12-MONO2-GDCM12-VRUN.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+gdcmData	SIEMENS_MAGNETOM-12-MONO2-Uncompressed.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+gdcmData	SIEMENS_MAGNETOM-12-MONO2-VRUN.dcm	1.2.840.10008.1.2.1	same
+gdcmData	SIEMENS_MOSAIC_12BitsStored-16BitsJPEG.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	SIEMENS_SYNGO-12-MONO2-LUTWrongLength512.dcm	1.2.840.10008.1.2.1	same
+gdcmData	SIEMENS_Sonata-12-MONO2-SQ.dcm	1.2.840.10008.1.2.1	same
+gdcmData	SIEMENS_Sonata-16-MONO2-Value_Multiplicity.dcm	1.2.840.10008.1.2.1	same
+gdcmData	SignedShortLosslessBug.dcm	1.2.840.10008.1.2.4.57	same
+gdcmData	TG18-CH-2k-01.dcm	1.2.840.10008.1.2	same
+gdcmData	THERALYS-12-MONO2-Uncompressed-Even_Length_Tag.dcm	1.2.840.10008.1.2	same
+gdcmData	TOSHIBA_J2K_OpenJPEGv2Regression.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	TOSHIBA_J2K_SIZ0_PixRep1.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	TOSHIBA_J2K_SIZ1_PixRep0.dcm	1.2.840.10008.1.2.4.90	same
+gdcmData	TOSHIBA_MRT150-16-MONO2-ACR_NEMA_2.dcm		same
+gdcmData	TheralysGDCM120Bug.dcm	1.2.840.10008.1.2.1	same
+gdcmData	US-GE-4AICL142.dcm	1.2.840.10008.1.2.4.50	within 1
+gdcmData	US-IRAD-NoPreambleStartWith0003.dcm		refused here: This is not a DICOM file.
+gdcmData	US-IRAD-NoPreambleStartWith0005.dcm		refused here: This is not a DICOM file.
+gdcmData	US-MONO2-8-8x-execho.dcm	1.2.840.10008.1.2.1	same
+gdcmData	US-PAL-8-10x-echo.dcm	1.2.840.10008.1.2.5	same
+gdcmData	US-RGB-8-epicard.dcm	1.2.840.10008.1.2.2	same
+gdcmData	US-RGB-8-esopecho.dcm	1.2.840.10008.1.2.1	same
+gdcmData	US-YBR_FULL_422-EVRLE.dcm	1.2.840.10008.1.2.1	same
+gdcmData	UnexpectedSequenceDelimiterInFixedLengthSequence.dcm	1.2.840.10008.1.2.1	same
+gdcmData	XA-MONO2-8-12x-catheter.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	fffc0000UN.dcm	1.2.840.10008.1.2.1	same
+gdcmData	gdcm-CR-DCMTK-16-NonSamplePerPix.dcm	1.2.840.10008.1.2.1	pydicom cannot: AttributeError
+gdcmData	gdcm-JPEG-Extended.dcm	1.2.840.10008.1.2.4.51	within 1
+gdcmData	gdcm-JPEG-LossLess3a.dcm	1.2.840.10008.1.2.4.70	pydicom cannot: no pixels
+gdcmData	gdcm-JPEG-LossLessThoravision.dcm	1.2.840.10008.1.2.4.70	same
+gdcmData	gdcm-MR-PHILIPS-16-Multi-Seq.dcm	1.2.840.10008.1.2.1	same
+gdcmData	gdcm-MR-PHILIPS-16-NonSquarePixels.dcm	1.2.840.10008.1.2.1	same
+gdcmData	gdcm-US-ALOKA-16.dcm	1.2.840.10008.1.2	same
+gdcmData	rle16loo.dcm	1.2.840.10008.1.2.5	same
+gdcmData	rle16sti.dcm	1.2.840.10008.1.2.5	same
+gdcmData	simpleImageWithIcon.dcm	1.2.840.10008.1.2.1	same
+gdcmData	undefined_length_un_vr.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/Dummy/000000-doc.dcm	1.2.840.10008.1.2	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/Dummy/000022.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/Dummy/000026.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/FreeSurferSeg/MR.1.3.12.2.1107.5.2.32.35162.1999123112191247376217989	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/FreeSurferSeg/MR.1.3.12.2.1107.5.2.32.35162.1999123112191294571918145	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/FreeSurferSeg/aseg-seg.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/Juno/1.3.6.1.4.1.25403.345050719074.3824.20170125113420.3	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/Juno/1.3.6.1.4.1.25403.345050719074.3824.20170125113603.5	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/Juno/1.3.6.1.4.1.25403.345050719074.3824.20170125113604.3	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/Juno/1.3.6.1.4.1.25403.345050719074.3824.20170125113608.6	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/Juno/LEI BIT F2S2.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/Juno/LEI LAB F2S2.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/Juno/RLE BIT F2S2.dcm	1.2.840.10008.1.2.5	neither reads it
+OHIF/viewer-testdata	dcm/Juno/RLE LAB F2S2.dcm	1.2.840.10008.1.2.5	same
+OHIF/viewer-testdata	dcm/MisterMr/1.2.840.113619.2.5.1762583153.215519.978957063.127	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/MisterMr/1.2.840.113619.2.5.1762583153.215519.978957063.131	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/MisterMr/1.2.840.113619.2.5.1762583153.215519.978957063.148	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/MisterMr/1.2.840.113619.2.5.1762583153.215519.978957063.153	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/MisterMr/1.2.840.113619.2.5.1762583153.215519.978957063.81	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/MisterMr/1.2.840.113619.2.5.1762583153.215519.978957063.94	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/MisterMr/SR_ARROW_ELIPSE.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/MisterMr/SR_LEN_BDIR.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/acrin/1-001.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/acrin/1-018.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/acrin/1-1.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/acrin/1.2.276.0.7230010.3.1.4.0.35057.1666305080.318262.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/acrin/1.2.276.0.7230010.3.1.4.0.90015.1672969359.829513.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/acrin/PT-subject_hierarchy_export.SEG2022-08-26_114046.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/acrin/ct-1-097.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/acrin/ct-1-114.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/acrin/pt-2-subject_hierarchy_export.SEG2022-08-26_171217.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/acrin/pt-nac-1-021.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/acrin/pt-nac-1-091.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/acrin/pt-nac-1.2.276.0.7230010.3.1.4.0.15793.1640010734.833548.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/acrin/subject_hierarchy_export.SEG2022-08-16_163840.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/anonymous_ecg.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/colorEncode/encapsulated-uncompressed.dcm	1.2.840.10008.1.2.1.98	pydicom cannot: NotImplementedError
+OHIF/viewer-testdata	dcm/colorEncode/explicit-be.dcm	1.2.840.10008.1.2.2	same
+OHIF/viewer-testdata	dcm/colorEncode/explicit-le.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/colorEncode/htj2k-lossless-rpcl.dcm	1.2.840.10008.1.2.4.202	refused here: This kind of compression is not supported.
+OHIF/viewer-testdata	dcm/colorEncode/htj2k-lossless.dcm	1.2.840.10008.1.2.4.201	refused here: This kind of compression is not supported.
+OHIF/viewer-testdata	dcm/colorEncode/implicit-le.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/colorEncode/jpeg-lossless-p14.dcm	1.2.840.10008.1.2.4.57	same
+OHIF/viewer-testdata	dcm/colorEncode/jpeg-lossless-sv1.dcm	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	dcm/colorEncode/jpeg-ls-lossless.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/colorEncode/jpeg-xl-lossless.dcm	1.2.840.10008.1.2.4.110	neither reads it
+OHIF/viewer-testdata	dcm/colorEncode/jpeg2000-lossless.dcm	1.2.840.10008.1.2.4.90	same
+OHIF/viewer-testdata	dcm/colorEncode/rle-lossless.dcm	1.2.840.10008.1.2.5	same
+OHIF/viewer-testdata	dcm/grayEncode/encapsulated-uncompressed.dcm	1.2.840.10008.1.2.1.98	pydicom cannot: NotImplementedError
+OHIF/viewer-testdata	dcm/grayEncode/explicit-be.dcm	1.2.840.10008.1.2.2	same
+OHIF/viewer-testdata	dcm/grayEncode/explicit-le.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/grayEncode/htj2k-lossless-rpcl.dcm	1.2.840.10008.1.2.4.202	refused here: This kind of compression is not supported.
+OHIF/viewer-testdata	dcm/grayEncode/htj2k-lossless.dcm	1.2.840.10008.1.2.4.201	refused here: This kind of compression is not supported.
+OHIF/viewer-testdata	dcm/grayEncode/implicit-le.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/grayEncode/jpeg-lossless-p14.dcm	1.2.840.10008.1.2.4.57	same
+OHIF/viewer-testdata	dcm/grayEncode/jpeg-lossless-sv1.dcm	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	dcm/grayEncode/jpeg-ls-lossless.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/grayEncode/jpeg-xl-lossless.dcm	1.2.840.10008.1.2.4.110	neither reads it
+OHIF/viewer-testdata	dcm/grayEncode/jpeg2000-lossless.dcm	1.2.840.10008.1.2.4.90	same
+OHIF/viewer-testdata	dcm/grayEncode/rle-lossless.dcm	1.2.840.10008.1.2.5	same
+OHIF/viewer-testdata	dcm/image-types/CT-MONO2-16-brain.jls.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/image-types/OT-MONO2-8-a7.jls.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/mixedVideo/images/j2kr.dcm	1.2.840.10008.1.2.4.90	same
+OHIF/viewer-testdata	dcm/mixedVideo/images/jlsl.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/mixedVideo/images/jpll.dcm	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	dcm/mixedVideo/images/lei.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/mixedVideo/video/OT.1.3.6.1.4.1.5962.99.3.434174349.6916.500660925.201.dcm	1.2.840.10008.1.2.4.103	neither reads it
+OHIF/viewer-testdata	dcm/overlay/overlayJLS.dcm	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	dcm/roadmap.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord-bounding-box/45268c64-71fe-4c25-976d-e827f555c5cf.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord-bounding-box/727d8976-d9db-4dcf-9c03-078e1615ed3c.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord-bounding-box/SR_101287_1.2.840.113654.2.55.214483182570512319377495527619089952642.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/006321f4-a191-402a-9c73-1004c861a7e9.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/013d1d95-981a-4314-81f1-9da78161c238.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/014689cb-74f1-4c8c-a7ac-8aaa4e8386b6.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/02168624-c18f-49bb-b3e7-763c1c0c3c07.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/0b463f44-c298-450c-96c2-1acef604a3e5.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/101ead2f-840d-42be-95be-51a58ca7d344.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/135ce9dd-3f27-45fc-ba58-9f47ec02bfdd.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/1469754d-287f-4fd6-9864-616a1b2de905.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/17b7030a-57e0-44d1-8521-1d531c8789ad.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/17fcc9b6-a924-48fc-8dcf-d81b75615567.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/18985e37-ef10-40ed-9491-5a22220fc575.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/1b11c840-1411-409e-9aad-562525087941.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/20912b10-fc17-4521-973a-d78cd170ab12.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/2252be1d-560f-435e-ab12-c5b501a22c1b.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/2443d921-16dc-4eb8-9e53-874bd5128e06.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/25cc03a5-6bd6-4397-8e36-600f2ca72046.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/26206de1-cbe6-4b89-8268-9a5391e9e00d.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/27aace1d-0187-4a04-839c-b103bd447e53.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/2b743457-f2b7-488a-b086-5e67ce8c2689.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/2d941806-6cf1-4931-a769-960c39319b00.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/34a4cca2-1743-4cbc-9e34-37af212433ad.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/35161c87-dd3a-478a-8226-c2d7c59a57e1.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/3719fe72-f763-4542-ba6e-6b4be518b895.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/3e6b6d94-d6ab-430c-a6c9-63ff50500b42.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/3e94213a-bdbf-4ce7-b922-e132a03f00db.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/3f372ba1-79be-4d33-aed4-b1ccb55fb7f2.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/3f72007a-65d3-4e3e-8949-b56b1d094505.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/3fe3d43b-fc6b-47a0-b4fe-4efc2143b3c1.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/43a7acaf-e076-4d0b-bb13-427aa7415ecc.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/45f05685-811d-4b21-8c1e-9223ab4cea7d.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/4664cd53-0a43-4201-a5be-8187d5cb74c6.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/467c289e-e34c-4cb3-b1a9-b08f60975291.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/46bc91be-c1d7-4f27-a68d-bc2b5841007b.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/474b7f93-18ce-4ab9-ae8c-7a68e21942c0.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/4b3029ea-5da3-45ba-98da-992544bcd290.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/5397544c-91e1-46ec-9072-94a5a2ed9c9e.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/55d2a0e6-88a2-427c-9f34-b6befdeea03a.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/5642fb5c-b260-43a4-9dd3-78a902653653.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/5bd63535-6ee2-4204-8c5d-1b89568cd780.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/5c887fa8-ddb3-42eb-98f8-5387013cd1cd.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/604bfd72-c193-4608-a347-534318f6edc6.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/63cd7109-a424-41d3-9f2f-ce503a4d3720.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/655741d7-6258-4079-b2e5-b1f6e6d6e622.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/65f6df79-55af-4b67-864a-c99463454e78.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/66f86d0f-afc7-415b-ab8c-11cf0e8c341e.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/6cdca156-13b7-4e6f-b997-561be3a359e5.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/6ddc87d8-cbc1-4a89-bb16-4f026f52c1eb.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/72e668ed-b1f6-47c0-adf3-c9312007e776.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/7991ecca-4d02-448a-9d45-b4ec272a5beb.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/7d81faf5-1648-4470-a4fc-92c92ff85502.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/7e312e1d-eaa5-4cf0-9690-db4fa121091d.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/7fda6a12-312e-49d8-b6a2-8fe55908072f.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/805da8af-920d-464a-beb9-c5be59483cfd.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/8130a923-8838-4295-9c45-3af2978f6122.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/8432eb1a-27ab-4a2c-87c0-c0e60238df53.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/8d135fb3-7611-4b94-b64e-dc10384b7476.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/8e6740b4-4628-45ca-b3c7-06e54e075ef4.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/8eb5ac5c-a890-4588-b448-98fd212c9c8d.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/934c4dbe-f76f-4f72-b285-67e2743b03f0.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/97fb7e7a-602c-46c3-94ed-1eb0e83a2ae1.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/9b1010a3-05bf-4720-a84e-9f968ed8c0bc.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/9d4df395-c0ef-4f58-8627-b9e806d9a8e4.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/9ed2ac1b-db9d-4f26-8f85-423d02321a78.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/ProstateX-0207_1.2.826.0.1.3680043.8.498.71275730577398178070714152792028903054.dcm	1.2.840.10008.1.2	pydicom cannot: no pixels
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/a4771854-6e31-4162-9b71-e1555ab165c3.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/a723c71d-de91-4175-9f8e-f7374d8645e1.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/a8e82477-37a9-4d5a-a28d-deb71d7ea23b.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b0ed2a74-2f5e-4fbb-aa17-8e36c786dcf2.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b1f58c0d-31dd-4d67-b22c-841c98b58530.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b3b78e1f-517a-4e15-a9db-220afc85376b.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b40719b7-7eb5-4ca0-822c-211f3ac0b01e.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b467d015-ea25-4298-96c3-f327ec9da573.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b4b0a573-0c24-43d8-92f7-c74cf1f3e2bc.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b59a2ca7-fa0f-4168-811c-9937ebf88ed1.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b6604d34-e577-4595-aa20-8b26960d400e.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b7c5fdb3-7855-401e-b33a-f3a154fd2307.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/b906d950-07d2-437c-b420-eb055abb84bd.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/bf6e7d0e-b240-4bb1-97dc-d11c61fd6246.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/c19e2f64-988e-4bdd-a99f-bbdf58d742ed.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/c1c44eff-1c68-49ac-af87-320454b90791.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/c565d897-7142-4ddf-a1fe-3e707190fa93.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/c74a08a3-1de4-4729-8561-5eb22993ad15.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/c88e9cdd-0c05-4718-9f52-3d00c48ed427.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/c9cb92a1-9e07-4ff9-808c-7f2113cfc790.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/cb2ee068-8f58-4dc1-b80d-969ed4fa0f02.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/cdd6df3c-13c8-4da6-807f-3557e60423a6.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/ce8ed4d6-a413-4079-8524-1c4924727af4.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/d10a9b1a-b70a-4338-8511-cac8d86d44ef.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/d1abf2c1-6449-4102-a483-610a50a7c536.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/d63790e4-8ebe-4a8e-9c9a-4ab2204db8f4.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/d6730481-748d-472f-96ce-3f8f27efcb66.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/d74384b0-ca11-4029-96c8-cb8e114ccbd6.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/d850bae9-6347-4397-8954-68b92481c7dd.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/d8dcdfd4-04a6-421c-ab25-877be547d2b7.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/da703d0d-aa62-40aa-8f80-a323f0a065ac.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/e19afcf5-598b-437a-9f78-d2d98e622295.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/e53e75ba-deff-47b7-9a78-9d30c18dc04d.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/e7e01a71-64f2-45ed-9cbd-f7504f9cf9d7.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/e9ae3900-0e28-4806-a35d-c1eb2eb76d85.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/e9ea9865-fa80-4388-b7ad-3319073e2136.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/eb572593-5cd7-4de7-9c2e-447e55b137fe.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/ecfc832b-c32f-4789-bf11-4e513bd77019.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/f13fa4b6-d251-479a-ac23-da3991ddc890.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/f41aef56-6c13-42bd-8987-60a6d5114cc5.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/f4dfe52f-5033-4c8c-8b36-759e2923d18f.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/f54ffbbd-6f99-4422-af9a-c8ec4de897e3.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/f76e65e3-e635-40af-8f5f-72553c47192b.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/fa2dae5b-abea-4647-9b4c-864718738af6.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/scoord3d-and-scoord/scoord3d-points/fe4f5ed6-3e39-4f0f-9ac6-096baa0f86ad.dcm	1.2.840.10008.1.2.1	same
+OHIF/viewer-testdata	dcm/sm/SM.1.2.276.0.7230010.3.1.4.1458473091.20792.1628847201.929.dcm	1.2.840.10008.1.2.4.50	same
+OHIF/viewer-testdata	dcm/sm/SM.1.2.276.0.7230010.3.1.4.1458473091.20792.1628847203.933.dcm	1.2.840.10008.1.2.4.50	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-AD/TG18-AD-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-CT/TG18-CT-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-LN/TG18-LN-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-LN/TG18-LN-1k-06.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-MP/TG18-MP-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-UN/TG18-UN-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-UN/TG18-UN-1k-02.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-UNL/TG18-UNL-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/luminance-1K/TG18-UNL/TG18-UNL-1k-02.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/multi-1K/TG18-BR/TG18-BR-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/multi-1K/TG18-QC/TG18-QC-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/multi-1K/TG18-pQC/TG18-PQC-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/noise-1k/TG18-AFC/TG18-AFC-1k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/noise-1k/TG18-NS/TG18-NS-1k-02.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/noise-1k/TG18-NS/TG18-NS-1k-03.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-CX/TG18-CX-2k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-LPH/TG18-LPH-2k-02.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-LPH/TG18-LPH-2k-03.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-LPV/TG18-LPV-2k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-LPV/TG18-LPV-2k-03.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-PX/TG18-PX-2k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-RH/TG18-RH-2k-01.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-RH/TG18-RH-2k-03.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-RV/TG18-RV-2k-02.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	dcm/tg18/resolution-2k/TG18-RV/TG18-RV-2k-03.dcm	1.2.840.10008.1.2	same
+OHIF/viewer-testdata	jll/1.2.840.113619.2.5.1762583153.215519.978957063.127	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	jll/1.2.840.113619.2.5.1762583153.215519.978957063.131	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	jll/1.2.840.113619.2.5.1762583153.215519.978957063.148	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	jll/1.2.840.113619.2.5.1762583153.215519.978957063.153	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	jll/1.2.840.113619.2.5.1762583153.215519.978957063.81	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	jll/1.2.840.113619.2.5.1762583153.215519.978957063.94	1.2.840.10008.1.2.4.70	same
+OHIF/viewer-testdata	jls/1.2.840.113619.2.5.1762583153.215519.978957063.127	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	jls/1.2.840.113619.2.5.1762583153.215519.978957063.131	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	jls/1.2.840.113619.2.5.1762583153.215519.978957063.148	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	jls/1.2.840.113619.2.5.1762583153.215519.978957063.153	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	jls/1.2.840.113619.2.5.1762583153.215519.978957063.81	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	jls/1.2.840.113619.2.5.1762583153.215519.978957063.94	1.2.840.10008.1.2.4.80	same
+OHIF/viewer-testdata	jp2/1.2.840.113619.2.5.1762583153.215519.978957063.127	1.2.840.10008.1.2.4.90	same
+OHIF/viewer-testdata	jp2/1.2.840.113619.2.5.1762583153.215519.978957063.131	1.2.840.10008.1.2.4.90	same
+OHIF/viewer-testdata	jp2/1.2.840.113619.2.5.1762583153.215519.978957063.148	1.2.840.10008.1.2.4.90	same
+OHIF/viewer-testdata	jp2/1.2.840.113619.2.5.1762583153.215519.978957063.153	1.2.840.10008.1.2.4.90	same
+OHIF/viewer-testdata	jp2/1.2.840.113619.2.5.1762583153.215519.978957063.81	1.2.840.10008.1.2.4.90	same
+OHIF/viewer-testdata	jp2/1.2.840.113619.2.5.1762583153.215519.978957063.94	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/693_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/693_UNCI.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/693_UNCR.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/HTJ2KLossless_08_RGB.dcm	1.2.840.10008.1.2.4.201	refused here: This kind of compression is not supported.
+pydicom/pydicom-data	data_store/data/HTJ2K_08_RGB.dcm	1.2.840.10008.1.2.4.203	refused here: This kind of compression is not supported.
+pydicom/pydicom-data	data_store/data/JLSL_08_07_0_1F.dcm	1.2.840.10008.1.2.4.80	same
+pydicom/pydicom-data	data_store/data/JLSL_16_15_1_1F.dcm	1.2.840.10008.1.2.4.80	same
+pydicom/pydicom-data	data_store/data/JLSL_RGB_ILV0.dcm	1.2.840.10008.1.2.4.80	same
+pydicom/pydicom-data	data_store/data/JLSL_RGB_ILV2.dcm	1.2.840.10008.1.2.4.80	same
+pydicom/pydicom-data	data_store/data/JLSN_RGB_ILV0.dcm	1.2.840.10008.1.2.4.81	same
+pydicom/pydicom-data	data_store/data/JPEG-LL.dcm	1.2.840.10008.1.2.4.70	same
+pydicom/pydicom-data	data_store/data/JPEG2000_UNC.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/JPGLosslessP14SV1_1s_1f_8b.dcm	1.2.840.10008.1.2.4.70	same
+pydicom/pydicom-data	data_store/data/MR-SIEMENS-DICOM-WithOverlays.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/MR2_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+pydicom/pydicom-data	data_store/data/MR2_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/MR2_UNCI.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/MR2_UNCR.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/OBXXXX1A.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/OBXXXX1A_2frame.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/OBXXXX1A_expb.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/OBXXXX1A_expb_2frame.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/OBXXXX1A_rle.dcm	1.2.840.10008.1.2.5	same
+pydicom/pydicom-data	data_store/data/OBXXXX1A_rle_2frame.dcm	1.2.840.10008.1.2.5	same
+pydicom/pydicom-data	data_store/data/OT-PAL-8-face.dcm		same
+pydicom/pydicom-data	data_store/data/RG1_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+pydicom/pydicom-data	data_store/data/RG1_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/RG1_UNCI.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/RG1_UNCR.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/RG3_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+pydicom/pydicom-data	data_store/data/RG3_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/RG3_UNCI.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/RG3_UNCR.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/SC_rgb.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/SC_rgb_16bit.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/SC_rgb_16bit_2frame.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/SC_rgb_32bit.dcm	1.2.840.10008.1.2.1	refused here: This kind of picture (32-bit, for example) is not supported.
+pydicom/pydicom-data	data_store/data/SC_rgb_32bit_2frame.dcm	1.2.840.10008.1.2.1	refused here: This kind of picture (32-bit, for example) is not supported.
+pydicom/pydicom-data	data_store/data/SC_rgb_expb.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/SC_rgb_expb_16bit.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/SC_rgb_expb_16bit_2frame.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/SC_rgb_expb_2frame.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/SC_rgb_expb_32bit.dcm	1.2.840.10008.1.2.2	refused here: This kind of picture (32-bit, for example) is not supported.
+pydicom/pydicom-data	data_store/data/SC_rgb_expb_32bit_2frame.dcm	1.2.840.10008.1.2.2	refused here: This kind of picture (32-bit, for example) is not supported.
+pydicom/pydicom-data	data_store/data/SC_rgb_gdcm2k_uncompressed.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/SC_ybr_full_uncompressed.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/US1_J2KI.dcm	1.2.840.10008.1.2.4.91	within 1
+pydicom/pydicom-data	data_store/data/US1_J2KR.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/US1_UNCI.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/US1_UNCR.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/bad_sequence.dcm	1.2.840.10008.1.2.4.70	same
+pydicom/pydicom-data	data_store/data/color-pl.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/color-px.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/color3d_jpeg_baseline.dcm	1.2.840.10008.1.2.4.50	same
+pydicom/pydicom-data	data_store/data/eCT_Supplemental.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/emri_small.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/emri_small_RLE.dcm	1.2.840.10008.1.2.5	same
+pydicom/pydicom-data	data_store/data/emri_small_big_endian.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/emri_small_jpeg_2k_lossless.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/emri_small_jpeg_2k_lossless_too_short.dcm	1.2.840.10008.1.2.4.90	pydicom cannot: no pixels
+pydicom/pydicom-data	data_store/data/emri_small_jpeg_ls_lossless.dcm	1.2.840.10008.1.2.4.80	same
+pydicom/pydicom-data	data_store/data/explicit_VR-UN.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/gdcm-US-ALOKA-16.dcm	1.2.840.10008.1.2	same
+pydicom/pydicom-data	data_store/data/gdcm-US-ALOKA-16_big.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/liver.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/liver_deflate.dcm	1.2.840.10008.1.2.8.1	neither reads it
+pydicom/pydicom-data	data_store/data/liver_expb.dcm	1.2.840.10008.1.2.2	same
+pydicom/pydicom-data	data_store/data/liver_j2k.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/liver_nonbyte_aligned.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/liver_nonbyte_aligned_deflate.dcm	1.2.840.10008.1.2.8.1	neither reads it
+pydicom/pydicom-data	data_store/data/liver_nonbyte_aligned_j2k.dcm	1.2.840.10008.1.2.4.90	same
+pydicom/pydicom-data	data_store/data/liver_nonbyte_aligned_rle.dcm	1.2.840.10008.1.2.5	refused here: This kind of picture (32-bit, for example) is not supported.
+pydicom/pydicom-data	data_store/data/liver_rle.dcm	1.2.840.10008.1.2.5	refused here: This kind of picture (32-bit, for example) is not supported.
+pydicom/pydicom-data	data_store/data/mlut_18.dcm	1.2.840.10008.1.2.1	same
+pydicom/pydicom-data	data_store/data/parametric_map_double_float.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+pydicom/pydicom-data	data_store/data/parametric_map_float.dcm	1.2.840.10008.1.2.1	pydicom cannot: no pixels
+pydicom/pydicom-data	data_store/data/vlut_04.dcm	1.2.840.10008.1.2.1	same

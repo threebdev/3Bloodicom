@@ -1,0 +1,124 @@
+namespace bloodicom
+
+// Sentences for people, and short names for programs. The JavaScript package and the command line use the same ones.
+
+pub fn Bad.name(b: Bad) -> str {
+    match b {
+        .NotDicom => "not-dicom",
+        .Truncated => "cut-short",
+        .TooDeep => "too-deep",
+        .TooManyElements => "too-many-elements",
+        .NoPixels => "no-picture",
+        .BadSize => "bad-size",
+        .BadCodec => "bad-compression",
+        .UnsupportedCodec => "unsupported-compression",
+        .UnsupportedPixels => "unsupported-pixels",
+        .FrameOutOfRange => "no-such-frame",
+        .BufferTooSmall => "size-mismatch",
+        .NoSuchTag => "no-such-tag",
+        .BadValue => "bad-value",
+        .LockedTag => "locked-tag",
+        .NotAllowed => "not-allowed",
+        .NoSeries => "not-a-volume",
+        .Letters => "character-set",
+        .Hidden => "hidden-marks",
+    }
+}
+
+pub fn Bad.message(b: Bad) -> str {
+    match b {
+        .NotDicom => "This is not a DICOM file.",
+        .Truncated => "The file is cut short.",
+        .TooDeep => "The file is damaged: its header is nested too deeply.",
+        .TooManyElements => "The file is damaged: its header is far too long.",
+        .NoPixels => "This DICOM file holds no picture.",
+        .BadSize => "A size in this file makes no sense, or is more than this library opens.",
+        .BadCodec => "The compressed data is damaged.",
+        .UnsupportedCodec => "This kind of compression is not supported.",
+        .UnsupportedPixels => "This kind of picture (32-bit, for example) is not supported.",
+        .FrameOutOfRange => "That frame does not exist.",
+        .BufferTooSmall => "Sizes do not agree.",
+        .NoSuchTag => "There is no such tag.",
+        .BadValue => "A value does not fit its tag, or the header is damaged.",
+        .LockedTag => "That tag describes the pixels or the form of the file and cannot be changed alone.",
+        .NotAllowed => "Only files with a picture can be de-identified; reports and documents hold free text.",
+        .NoSeries => "These pictures do not form a volume.",
+        .Letters => "The file's character set cannot hold these letters.",
+        .Hidden => "Something is hidden in the spare bits of the compressed pixels, where it cannot be removed.",
+    }
+}
+
+pub fn ScaleFrom.name(s: ScaleFrom) -> str {
+    match s {
+        .Nothing => "none",
+        .Patient => "patient",
+        .Corrected => "corrected",
+        .Detector => "detector",
+        .Estimated => "estimated",
+        .Film => "film",
+        .Regions => "regions",
+        .Unstated => "unstated",
+    }
+}
+
+/// What a length with this scale rests on.
+pub fn ScaleFrom.note(s: ScaleFrom) -> str {
+    match s {
+        .Nothing => "This file gives no scale, so lengths are in pixels.",
+        .Patient => "True size in the patient.",
+        .Corrected => "The file says its scale was corrected for magnification, or it differs from the detector scale.",
+        .Detector => "Measured at the detector. The body part is a little smaller than this, because X-rays spread out before they reach the detector.",
+        .Estimated => "Detector size divided by the file's own estimate of the magnification.",
+        .Film => "Measured on the scanned film.",
+        .Regions => "True size, inside the areas the ultrasound machine calibrated.",
+        .Unstated => "The file gives a pixel size but does not say what it refers to.",
+    }
+}
+
+pub const OUTSIDE: str = "Outside the areas the ultrasound machine calibrated, or where areas of different kinds lie over each other."
+
+pub fn Codec.name(c: Codec) -> str {
+    match c {
+        .Raw => "none",
+        .Rle => "rle",
+        .Jpeg => "jpeg",
+        .JpegLossless => "jpeg-lossless",
+        .JpegLs => "jpeg-ls",
+        .Jpeg2000 => "jpeg-2000",
+        .Unknown => "unknown",
+    }
+}
+
+pub fn Voi.shape(v: Voi) -> str { if v.kind == 1 { "linear-exact" } else if v.kind == 2 { "sigmoid" } else { "linear" } }
+
+/// Sides of the patient a direction points to, the main one first: L left, R right, P back, A front, H head, F feet.
+pub fn sides(v: [f64; 3]) -> str {
+    let out = ""
+    let used = 3u64
+    for _ in 0..2u64 {
+        let best = 3u64
+        for k in 0..3u64 { if k != used && std.f64.abs(v[k]) > 0.25 && (best == 3 || std.f64.abs(v[k]) > std.f64.abs(v[best])) { best = k } }
+        if best == 3 { break }
+        let names = if best == 0 { "LR" } else if best == 1 { "PA" } else { "HF" }
+        out.push(if v[best] > 0.0 { names[0..1] } else { names[1..2] })
+        used = best
+    }
+    out
+}
+
+/// The sides across from these.
+pub fn across(s: str) -> str {
+    let out = ""
+    for c in std.bytes.of_str(s) {
+        match c {
+            'L' => out.push("R"),
+            'R' => out.push("L"),
+            'A' => out.push("P"),
+            'P' => out.push("A"),
+            'H' => out.push("F"),
+            'F' => out.push("H"),
+            _ => {},
+        }
+    }
+    out
+}

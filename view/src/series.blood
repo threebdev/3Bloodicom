@@ -1,0 +1,515 @@
+namespace bloodicom_view
+
+// What a study holds: which series, how they lie in the body, what they are called, and which belong side by side.
+// Names are the file's own words, and so is what is said about contrast. Only the plane and the small extra (b value, echo
+// time...) are worked out here, and each of those comes from a tag, never from a guess.
+
+/// Tags the window reads for every series, in the order `Series.new` expects them.
+pub const SERIES_TAGS: str = "SeriesInstanceUID,Modality,SeriesDescription,ProtocolName,StudyDescription,BodyPartExamined,ViewPosition,SeriesNumber,ContrastBolusAgent,PatientID,PatientName,StudyInstanceUID,FrameOfReferenceUID,ScanningSequence,RepetitionTime,EchoTime,InversionTime,KVP,ConvolutionKernel,RecommendedDisplayFrameRate,CineRate,FrameTime,DiffusionBValue,00430010,00431039,TemporalPositionIdentifier,ImageType,AcquisitionNumber,StudyDate,StudyTime,ContrastBolusAgentSequence,ContrastBolusVolume,PatientBirthDate,PatientSex,PatientAge,ImageLaterality,Laterality,ViewCodeSequence"
+
+/// How many those are, and three texts more: when the first of its films was taken or made, see `bloodicom.Doc.moment`; the first moment at which
+/// one of them was taken; and "1" for each of all these that is not the same in all files of the series, "0" for the others, then "1" when two
+/// films with the same words have other times, and "1" when the words for their day differ.
+pub const SERIES_TEXTS: u64 = 41
+
+/// Of these the first file does not speak for the others: what they say is told only when all files of a series agree.
+pub const SHARED_TAGS: str = "SeriesDescription,ProtocolName,StudyDescription,BodyPartExamined,ViewPosition,ContrastBolusAgent,EchoTime,DiffusionBValue,00430010,00431039,TemporalPositionIdentifier,ImageType,AcquisitionNumber,StudyDate,StudyTime,ContrastBolusAgentSequence,ContrastBolusVolume,PatientSex,PatientAge,ImageLaterality,Laterality,ViewCodeSequence"
+
+/// The words of a film's name. Films that agree in all of them are told apart by their time.
+pub const FILM_TAGS: str = "SeriesDescription,ProtocolName,StudyDescription,BodyPartExamined,ViewPosition,ViewCodeSequence,ImageLaterality,Laterality"
+
+pub struct Series {
+    /// Its number in the worker.
+    pub src: u64
+    pub count: u64
+    pub w: u64
+    pub h: u64
+    pub nc: u64
+    pub modality: str
+    pub label: str
+    /// The same without the file's name and the study's description, which can hold the patient's name.
+    pub cover: str
+    /// Somewhere two neighbours lie clearly further apart than most do.
+    pub gaps: bool
+    pub extra: str
+    pub number: f64
+    /// What the file says about contrast, in its own words; empty when it says nothing.
+    pub agent: str
+    /// Contrast was given, or not, by the file's own words. Both are false when it says nothing or leaves it open.
+    pub contrast: bool
+    pub plain: bool
+    /// The pictures may belong to different phases: the files do not tell them apart.
+    pub unsure: bool
+    /// Patient's number and name as the file has them, with a bar between.
+    pub patient: str
+    pub id: str
+    pub born: str
+    pub sex: str
+    /// Age as the file has it, such as 045Y.
+    pub years: str
+    /// See `Series.person`, and the name for comparing.
+    key: str
+    plain_who: str
+    pub who: str
+    pub study: str
+    pub date: str
+    pub time: str
+    /// When it was taken, if the study date is needed to tell series apart.
+    pub when: str
+    /// That the time of day belongs to it.
+    timed: bool
+    /// That the day of the study belongs to it.
+    daily: bool
+    /// When its first film was taken or made; that this is so for all of them, to the minute; the first moment at which one was taken; that
+    /// films with the same words are told apart by their time; and that the words for their day differ.
+    own: str
+    exact: bool
+    began: str
+    clocked: bool
+    spread: bool
+    /// Position reference, empty when the slices have no place in the body or do not agree on it.
+    pub frame: str
+    /// Whose body it counts in: that reference and the patient, see `Series.person`. Some programs give every patient the same reference.
+    pub space: str
+    pub placed: bool
+    /// All slices have one direction, also where they are a loop of one place.
+    pub lies: bool
+    pub plane: bloodicom.Plane
+    pub normal: [f64; 3]
+    pub row: f64
+    pub col: f64
+    pub slices: Vec<bloodicom.Slice>
+    sequence: str
+    kernel: str
+    timing: [f64; 4]
+    pub solid: bool
+    /// All values are Hounsfield units.
+    pub hu: bool
+    pub rate: f64
+    pub rank: u64
+    pub uid: str
+    apart: Vec<str>
+}
+
+fn value(s: str) -> f64 { bloodicom.parse_ds(std.bytes.of_str(s)) ?? 0.0 }
+
+priv fn trim(s: str) -> str { std.text.from_utf8_slice(bloodicom.trimmed(std.bytes.of_str(s))) catch { _ => "" } }
+
+pub fn lower(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(s) { b.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    b.to_str() catch { _ => "" }
+}
+
+/// Words of a text in small letters, cut at everything that is no letter or digit.
+fn tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(lower(s)) {
+        if letter(c) && c != '_' || c >= 128 {
+            b.push_byte(c)
+        } else if b.len() > 0 {
+            out.push(b.to_str() catch { _ => "" })
+            b = std.bytes.Bytes.new()
+        }
+    }
+    if b.len() > 0 { out.push(b.to_str() catch { _ => "" }) }
+    out
+}
+
+/// Was contrast given? 1 surely, -1 surely not, 0 cannot tell. Only words that leave no doubt count.
+fn given(agent: str, volume: str) -> i64 {
+    let t = lower(trim(agent))
+    let amount = value(volume)
+    // Many files never say it, so silence is no "none".
+    if t == "" { return if amount > 0.0 { 1 } else { 0 } }
+    // "Non-ionic" is a kind of contrast, not a no.
+    let known = false
+    for w in ["omnipaque", "iohexol", "visipaque", "iodixanol", "isovue", "iopam", "ultravist", "iopromid", "optiray", "ioversol", "iomeron", "iomeprol", "xenetix", "iobitridol", "oxilan", "hexabrix", "conray", "urografin", "gastrograf", "barium", "iodin", "ionic", "gado", "magnevist", "dotarem", "clariscan", "prohance", "multihance", "omniscan", "gadavist", "eovist", "primovist", "ablavar", "elucirem", "vueway", "feraheme", "dtpa"] { if t.contains(w) { known = true } }
+    let no = false
+    let yes = false
+    // "IV contrast, no oral" and "yes, no reaction" say no to something else.
+    let turned = false
+    for x in ["oral", "rectal", "enter", "reaction", "allerg", "adverse", "complic", "extravas"] { if t.contains(x) { turned = true } }
+    for w in tokens(t) {
+        for x in ["no", "non", "none", "not", "without", "wo", "plain", "native", "nativ", "nil", "n", "na", "nc", "unenhanced", "noncontrast", "ohne", "sans", "0"] { if w == x {
+            no = true
+            if yes { turned = true }
+        } }
+        for x in ["gd", "iv", "yes", "contrast", "given", "enhanced", "with"] { if w == x { yes = true } }
+    }
+    if t.contains("w/o") || t.contains("n/a") || t.replace("-", "") == "" {
+        no = true
+        if yes { turned = true }
+    }
+    if t.contains("nonionic") || t.contains("non-ionic") || t.contains("non ionic") { return if amount > 0.0 { 1 } else { 0 } }
+    if no { return if known || turned || amount > 0.0 { 0 } else { -1 } }
+    if known || yes || amount > 0.0 { 1 } else { 0 }
+}
+
+priv fn b_value(t: Vec<str>) -> str {
+    if bloodicom.parse_ds(std.bytes.of_str(t[22])) is .Some(b) { return "b ${short(b, 3)}" }
+    if t[23] != "GEMS_PARM_01" { return "" }
+    // GE keeps it in a private tag, with a large number added for some series.
+    let .Some(b) = bloodicom.ds_nth(std.bytes.of_str(t[24]), 0) else { return "" }
+    if b < 0.0 { return "" }
+    "b ${b.to_u64() % 100000}"
+}
+
+/// Do two neighbours lie clearly further apart than is usual here?
+priv fn holes(s: Vec<bloodicom.Slice>) -> bool {
+    if s.len() < 4 { return false }
+    let g = bloodicom.grid(s) catch { _ => return false }
+    g.widest > 1.5 * g.step
+}
+
+priv fn labelled(name: str, v: str) -> str { if v.len() > 0 { "$name $v" } else { "" } }
+
+/// `rows` holds the numbers of `dcm_frames` for each slice, `t` the texts of SERIES_TAGS, `sort` 1 when it may mix phases, plus 2 when it has no place in the body or is
+/// a loop of one place, see `bloodicom.Seat`.
+pub fn Series.new(src: u64, rows: [f64], nc: u64, sort: u64, name: str, texts: Vec<str>) -> Series {
+    let t = texts.clone()
+    let vary = std.bytes.of_str(texts[SERIES_TEXTS - 1])
+    for i in 0..std.num.min(vary.len(), SERIES_TEXTS - 1) { if vary[i] == '1' { t[i] = "" } }
+    let slices = bloodicom.slices_of(rows)
+    let a = slices[0]
+    let n = slices.len()
+    let kind = t[1].clone()
+    let unsure = (sort & 1) != 0
+    let placed = a.placed && (sort & 2) == 0
+    let lies = a.placed
+    for s in slices { if std.f64.abs(bloodicom.dot(bloodicom.cross(s.plane.right, s.plane.down), bloodicom.cross(a.plane.right, a.plane.down))) < 0.99 { lies = false } }
+    // The newer tag for the side goes first, and when the films differ in it, the older one does not speak for them.
+    let how = how_of(t[6], t[37], if texts[35] != "" { t[35].clone() } else { t[36].clone() })
+    let label = label_of([t[2].clone(), t[3].clone(), t[4].clone(), t[5].clone(), name.clone()], t[7], how)
+    let cover = label_of([t[2].clone(), t[3].clone(), t[5].clone()], t[7], how)
+    let agent = if t[8] != "" { t[8].clone() } else { t[30].clone() }
+    let sure = given(agent, t[31])
+    let frame = if placed { t[12].clone() } else { "" }
+    let hu = true
+    for s in slices {
+        if s.refer != a.refer { frame = "" }
+        if !s.hu { hu = false }
+    }
+    let apart: Vec<str> = [b_value(t), labelled("TE", if t[15] != "" { short(value(t[15]), 1) } else { "" }), labelled("time", t[25]), "", labelled("scan", t[27])]
+    let kinds = t[26].split("\\")
+    if kinds.len() > 2 { apart[3] = lower(kinds[2]) }
+    // These come from the first slice, so they say nothing about a stack that may be mixed.
+    if unsure || (a.placed && !placed) { apart = ["", "", "", "", ""] }
+    let ms = value(t[21])
+    let rate = value(t[19])
+    if rate == 0.0 { rate = value(t[20]) }
+    if rate == 0.0 && ms > 0.0 { rate = 1000.0 / ms }
+    let out = Series {
+        src, count: n, w: a.w, h: a.h, nc, label, cover, gaps: placed && holes(slices), extra: "", number: value(t[7]), agent, contrast: sure > 0, plain: sure < 0, unsure
+        patient: "${t[9]}|${t[10]}", id: trim(t[9]), born: trim(t[32]), sex: trim(t[33]), who: named(t[10]), study: t[11].clone(), date: t[28].clone(), time: t[29].clone(), when: "", timed: false, daily: false, own: texts[38].clone(), exact: vary.len() < 42 || vary[38] != '1', began: texts[39].clone(), clocked: !a.placed && vary.len() > 41 && vary[40] == '1', spread: vary.len() > 41 && vary[41] == '1', years: trim(t[34]), key: "", plain_who: ""
+        space: "", frame, hu, placed, lies, plane: a.plane, normal: bloodicom.cross(a.plane.right, a.plane.down)
+        row: a.row, col: a.col, sequence: t[13].clone(), kernel: t[18].clone(), timing: [value(t[14]), value(texts[15]), value(t[16]), value(t[17])]
+        solid: n >= 3 && placed && !unsure && nc == 1 && kind != "SEG", rate, rank: 0, uid: t[0].clone(), slices
+        apart
+        modality: kind
+    }
+    out.plain_who = plain_name(out.who)
+    out.key = out.person_of()
+    if out.frame != "" { out.space = "${out.frame}|${out.key}" }
+    out
+}
+
+/// How a film was taken and of which side: "PA", "CC R". The view's code stands in where the short form is missing, shortened in the usual
+/// way, since a phone has no room for "medio-lateral oblique".
+fn how_of(view: str, code: str, side: str) -> Vec<str> {
+    let v = trim(view)
+    if v == "" {
+        v = trim(code)
+        let words = joined(tokens(v), " ")
+        for x in [("postero anterior", "PA"), ("antero posterior", "AP"), ("left lateral", "LL"), ("right lateral", "RL"), ("cranio caudal", "CC"), ("medio lateral oblique", "MLO"), ("medio lateral", "ML"), ("latero medial", "LM"), ("latero medial oblique", "LMO"), ("cranio caudal exaggerated laterally", "XCCL"), ("cranio caudal exaggerated medially", "XCCM")] { if words == x.0 { v = "${x.1}" } }
+    }
+    let s = trim(side)
+    [v, if s == "R" || s == "L" { s } else { "" }]
+}
+
+/// Which way a film was taken, as one word of its name says it: 0 for a word that says something else.
+priv fn way(w: str) -> u64 {
+    for x in [("ap", 1u64), ("pa", 2), ("lat", 3), ("lateral", 3), ("ll", 3), ("rl", 3), ("lld", 4), ("rld", 4), ("decubitus", 4), ("oblique", 5), ("cc", 6), ("mlo", 7), ("ml", 8), ("lm", 9)] { if w == x.0 { return x.1 } }
+    0
+}
+
+/// Does a name say this already? "CHEST PA" and PA, "LEFT HAND" and L. One that holds two views or both sides says neither.
+priv fn says(name: str, word: str) -> bool {
+    let has: Vec<str> = tokens(name)
+    let l = has.contains("l") || has.contains("left") || has.contains("lt") || has.contains("lcc") || has.contains("lmlo")
+    let r = has.contains("r") || has.contains("right") || has.contains("rt") || has.contains("rcc") || has.contains("rmlo")
+    if word == "L" { return l && !r }
+    if word == "R" { return r && !l }
+    let own = tokens(word)
+    for w in own { if !has.contains(w) { return false } }
+    // Any other view in the name?
+    for w in has {
+        let other = way(w) != 0
+        for x in own { if way(x) == way(w) { other = false } }
+        if other { return false }
+    }
+    true
+}
+
+/// What a series or a picture is called: the first of the names that says anything, else its number, and of `how` what that does not say.
+fn label_of(names: Vec<str>, number: str, how: Vec<str>) -> str {
+    let name = ""
+    for x in names { if name == "" { name = x.clone() } }
+    if name == "" { name = if number != "" { "Series $number" } else { "Picture" } }
+    for x in how { if x != "" && !says(name, x) { name = "$name $x" } }
+    name
+}
+
+/// Day and time of all its films, else of the study.
+fn Series.at(s: Series) -> When { When { own: if s.spread || (s.timed && !s.exact) { "" } else { s.own.clone() }, date: s.date.clone(), time: s.time.clone() } }
+
+/// A person's name as people write it.
+pub fn named(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(s) {
+        let gap = c == '^' || c == ' '
+        if gap && (b.len() == 0 || b.view_of()[b.len() - 1] == ' ') { continue }
+        b.push_byte(if gap { ' ' } else { c })
+    }
+    trim(b.to_str() catch { _ => "" })
+}
+
+/// What the list calls it: the name, and on a line of its own what tells it from others. `hide`: leave out everything that can hold the patient's name.
+pub fn Series.title(s: Series, hide: bool) -> str { joined([if hide { s.cover.clone() } else { s.label.clone() }, joined([s.extra.clone(), s.when.clone()], ", ")], "\n") }
+
+/// "Axial", or "Oblique axial" for tilted ones; empty without a place in the body.
+pub fn Series.plane_name(s: Series) -> str {
+    if !s.lies { return "" }
+    let k: u64 = 0
+    for i in 1..3u64 { if std.f64.abs(s.normal[i]) > std.f64.abs(s.normal[k]) { k = i } }
+    let straight = std.f64.abs(s.normal[k]) > 0.94
+    if k == 0 { return if straight { "Sagittal" } else { "Oblique sagittal" } }
+    if k == 1 { return if straight { "Coronal" } else { "Oblique coronal" } }
+    if straight { "Axial" } else { "Oblique axial" }
+}
+
+/// The numbers beside the keys, smallest key first, then smallest number. Lists here are short.
+priv fn in_order(keys: Vec<(f64, u64)>) -> Vec<u64> {
+    let left = Vec.filled<bool>(keys.len(), true)
+    let out: Vec<u64> = []
+    for _ in 0..keys.len() {
+        let best: Option<u64> = .None
+        for i in 0..keys.len() {
+            if !left[i] { continue }
+            if best is .Some(b) && !(keys[i].0 < keys[b].0 || (keys[i].0 == keys[b].0 && keys[i].1 < keys[b].1)) { continue }
+            best = .Some(i)
+        }
+        if best is .Some(b) {
+            left[b] = false
+            out.push(keys[b].1)
+        }
+    }
+    out
+}
+
+/// Order them, leave out what is no picture of the patient, and say what tells the parts of one series apart.
+pub fn settle(move all: Vec<Series>) -> Vec<Series> {
+    let real = false
+    for s in all { if s.modality != "SEG" && s.modality != "RTDOSE" { real = true } }
+    let keys: Vec<(f64, u64)> = []
+    for i in 0..all.len() { if !real || (all[i].modality != "SEG" && all[i].modality != "RTDOSE") { keys.push((all[i].number, i)) } }
+    let out: Vec<Series> = []
+    for i in in_order(keys) { out.push(all[i].clone()) }
+    // Films stand in the order of view/src/when.blood, one patient's after the other's.
+    let times: Vec<(f64, u64)> = []
+    let first: Vec<f64> = []
+    for i in 0..out.len() {
+        times.push((if out[i].began != "" { When { own: out[i].began.clone(), date: "", time: "" }.order() } else if bloodicom.film(std.bytes.of_str(out[i].modality)) { out[i].at().order() } else { 0.0 }, i))
+        let k: u64 = 0
+        while out[k].patient != out[i].patient { k += 1 }
+        first.push(k.to_f64())
+    }
+    let timely = in_order(times)
+    let whose: Vec<(f64, u64)> = []
+    for k in 0..timely.len() { whose.push((first[timely[k]], k)) }
+    let sorted: Vec<Series> = []
+    for k in in_order(whose) { sorted.push(out[timely[k]].clone()) }
+    out = sorted
+    let extra = Vec.filled<str>(out.len(), "")
+    for i in 0..out.len() {
+        let mates: Vec<u64> = []
+        for j in 0..out.len() { if j == i || (out[j].uid == out[i].uid && out[i].uid != "") { mates.push(j) } }
+        if mates.len() < 2 { continue }
+        // Films from the front and from the side are told apart by their names already.
+        let named = true
+        for a in mates { for b in mates { if b < a && out[a].label == out[b].label { named = false } } }
+        if named { continue }
+        for k in 0..5u64 {
+            let ok = true
+            for a in mates {
+                if out[a].apart[k] == "" { ok = false }
+                for b in mates { if b < a && out[a].apart[k] == out[b].apart[k] { ok = false } }
+            }
+            if ok {
+                extra[i] = out[i].apart[k].clone()
+                break
+            }
+        }
+        if extra[i] == "" {
+            let at: u64 = 0
+            for m in mates { if m <= i { at += 1 } }
+            extra[i] = "part $at of ${mates.len()}"
+        }
+    }
+    // Two films of one study with the same words can lie hours apart, before and after a tube was moved.
+    for i in 0..out.len() { for j in 0..out.len() { if out[i].study == out[j].study && out[i].label == out[j].label && out[i].own != "" && out[j].own != "" && !(out[i].exact && out[j].exact && out[i].own[0..13] == out[j].own[0..13]) && i != j && !out[i].placed { out[i].clocked = true } } }
+    // Pictures from different days look the same, so say from when each is.
+    let days = false
+    let hours = false
+    for i in 0..out.len() {
+        out[i].timed = false
+        if out[i].spread { days = true }
+        for j in 0..i {
+            if out[i].at().words(false, false) != out[j].at().words(false, false) { days = true }
+            if out[i].study != out[j].study && out[i].at().on() == out[j].at().on() { hours = true }
+        }
+    }
+    for i in 0..out.len() {
+        out[i].extra = extra[i].clone()
+        out[i].rank = rank(out[i])
+        out[i].timed = hours
+        out[i].daily = days || hours
+        let alike = out[i].clocked && out[i].exact
+        out[i].when = if days || hours { out[i].at().words(hours, alike) } else if alike { out[i].at().clock() } else { "" }
+    }
+    out
+}
+
+// ---- Words in a name decide only the order in which series are offered, never a label ----
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// Does `w` stand in `t`, with a word's start before it and a word's end after it where asked?
+priv fn has(t: str, w: str, start: bool, end: bool) -> bool {
+    if t.len() < w.len() { return false }
+    let b = std.bytes.of_str(t)
+    let k = std.bytes.of_str(w)
+    for i in 0..=(b.len() - k.len()) {
+        if !b[i..i + k.len()].eq(k) { continue }
+        if start && i > 0 && letter(b[i - 1]) { continue }
+        if end && i + k.len() < b.len() && letter(b[i + k.len()]) { continue }
+        return true
+    }
+    false
+}
+
+priv fn any(t: str, words: Vec<str>) -> bool {
+    for w in words { if t.contains(w) { return true } }
+    false
+}
+
+priv fn rank(s: Series) -> u64 {
+    let t = lower(s.label)
+    let mr = s.modality == "MR"
+    if !s.placed && !mr && s.modality != "CT" && s.modality != "PT" { return 0 }
+    if s.count < 4 || has(t, "loc", true, false) || any(t, ["scout", "survey", "topogram", "calib"]) || has(t, "3pl", true, false) || has(t, "3 pl", true, false) || has(t, "3-pl", true, false) { return 9 }
+    let first: u64 = if s.contrast { 1 } else { 0 }
+    if !mr { return first }
+    if t.contains("expon") { return 8 }
+    if any(t, ["adc", "apparent"]) { return 5 }
+    if any(t, ["dwi", "diff", "trace"]) || has(t, "dw", true, true) { return 4 }
+    if any(t, ["flair", "darkfluid", "dark fluid", "dark-fluid", "dark_fluid"]) && !t.contains("t1") { return 3 }
+    if any(t, ["t2*", "t2 *", "t2star", "t2 star", "t2-star", "t2_star", "swi", "suscept"]) || has(t, "gre", false, true) { return 6 }
+    if t.contains("t2") { return 2 }
+    if t.contains("t1") { return first }
+    7
+}
+
+/// Numbers of the series, best first.
+pub fn ranked(all: Vec<Series>) -> Vec<u64> {
+    let keys: Vec<(f64, u64)> = []
+    for i in 0..all.len() { keys.push((all[i].rank.to_f64(), i)) }
+    in_order(keys)
+}
+
+pub fn shares(a: Series, b: Series) -> bool { a.placed && b.placed && a.space != "" && a.space == b.space }
+
+/// How parallel two series lie: 1 when they are, 0 at a right angle.
+pub fn level(a: Series, b: Series) -> f64 { std.f64.abs(bloodicom.dot(a.normal, b.normal)) }
+
+/// Up to `n` series to put beside `id`: the same plane and place first, one of each kind. `strict` stops there.
+pub fn beside(all: Vec<Series>, n: u64, id: u64, strict: bool) -> Vec<u64> {
+    let o = ranked(all)
+    let out: Vec<u64> = [id]
+    for turn in 0..4u64 {
+        if strict && turn > 0 { break }
+        for i in o {
+            if out.len() >= n || out.contains(i) { continue }
+            let s = all[i]
+            let known = false
+            for j in out { if all[j].number == s.number && all[j].label == s.label { known = true } }
+            let ok = if turn == 0 { shares(s, all[id]) && level(s, all[id]) > 0.9 && s.rank < 8 } else if turn == 1 { s.rank < 9 && s.study == all[id].study } else { true }
+            if ok && (!known || turn == 3) { out.push(i) }
+        }
+    }
+    if strict { return out }
+    let plain = all[id].rank == 0 && !all[id].placed
+    let keys: Vec<(f64, u64)> = []
+    for i in out { keys.push((if plain { 0.0 } else { all[i].rank.to_f64() }, i)) }
+    in_order(keys)
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.15 * std.num.max(a, b) }
+
+/// Does the file say nothing about contrast, and does its name not speak of a phase after it either?
+priv fn silent(s: Series) -> bool {
+    if s.agent != "" || s.contrast || s.unsure { return false }
+    let t = lower(s.label)
+    for w in ["arter", "venous", "portal", "delay", "late", "nephro", "excret", "urograph", "equilib", "post", "contrast", "enhanc", "+c", "+ c", "c+", "angio", "perfus", "dyn"] { if t.contains(w) { return false } }
+    for w in tokens(t) { for x in ["gd", "gad", "gado", "km", "ce", "cta", "mra", "ven", "art", "pv", "pvp", "hap", "cm", "iv"] { if w == x { return false } } }
+    true
+}
+
+/// A plain and a contrast series of the same kind, plane and place. One whose file says "none" goes before one that says nothing.
+pub fn pair(all: Vec<Series>, now: Option<u64>) -> Option<(u64, u64)> {
+    if pair_of_kind(all, now, false) is .Some(p) { return .Some(p) }
+    pair_of_kind(all, now, true)
+}
+
+priv fn pair_of_kind(all: Vec<Series>, now: Option<u64>, quiet: bool) -> Option<(u64, u64)> {
+    let first: Option<(u64, u64)> = .None
+    for c in 0..all.len() {
+        let y = all[c]
+        if !y.contrast || y.rank >= 8 { continue }
+        for p in 0..all.len() {
+            let x = all[p]
+            if !(if quiet { silent(x) } else { x.plain }) || x.rank >= 8 || x.modality != y.modality || x.study != y.study || !shares(x, y) || level(x, y) <= 0.97 || x.sequence != y.sequence || x.kernel != y.kernel { continue }
+            let like = true
+            for k in 0..4u64 { if !near(x.timing[k], y.timing[k]) { like = false } }
+            if !like { continue }
+            if now is .Some(n) && (n == p || n == c) { return .Some((p, c)) }
+            if first.is_none() { first = .Some((p, c)) }
+        }
+    }
+    first
+}
+
+/// The slice nearest to a point of the body, and whether the point lies outside the series.
+pub fn Series.nearest(s: Series, p: [f64; 3]) -> (u64, bool) {
+    let k = bloodicom.dot(p, s.normal)
+    let index: u64 = 0
+    let best = std.f64.INFINITY
+    for i in 0..s.count {
+        let d = std.f64.abs(bloodicom.dot(s.slices[i].plane.at, s.normal) - k)
+        if d <= best + 1e-6 {
+            best = d
+            index = i
+        }
+    }
+    let step = std.f64.INFINITY
+    let at = s.slices[index].plane.at
+    for j in 0..s.count {
+        if j + 1 != index && j != index + 1 { continue }
+        let q = s.slices[j].plane.at
+        let v = [q[0] - at[0], q[1] - at[1], q[2] - at[2]]
+        step = std.num.min(step, std.f64.sqrt(bloodicom.dot(v, v)))
+    }
+    let reach = std.num.max(s.plane.thick, std.num.max(if step < 1e9 { step } else { 0.0 }, 0.1)) * 0.6
+    (index, best > reach)
+}

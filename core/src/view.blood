@@ -1,0 +1,538 @@
+namespace bloodicom
+
+// Pixels to screen: DICOM grayscale pipeline as one 65,536-entry table, half-size levels for
+// zoomed-out views, and a drawing loop that only touches the pixels the screen shows.
+
+/// How the user or the file wants brightness.
+@derive(Copy)
+pub struct Voi {
+    pub center: f64 = 0.0
+    pub width: f64 = 0.0
+    /// 0 linear, 1 linear exact, 2 sigmoid.
+    pub kind: u32 = 0
+    /// Use the file's own brightness table instead of a window: 1 for the first, 2 for the second, 0 for none.
+    pub table: u64 = 0
+    pub invert: bool = false
+    /// Which of the file's windows this is, counting the unusable ones it lists too, so that names stay with their windows.
+    pub nth: u64 = 0
+}
+
+/// A lookup table stored in the file: first input, the bits it says it uses, where the words lie, how many.
+@derive(Copy)
+struct Lut {
+    first: i64
+    bits: u64
+    at: u64
+    n: u64
+    wide: bool
+}
+
+priv fn Doc.lut_at(doc: Doc, d: [u8], seq: u32, nth: u64, signed: bool) -> Option<Lut> {
+    let .Some(s) = doc.at_top(seq) else { return .None }
+    let it = doc.items(s)
+    if nth >= it.len() { return .None }
+    let .Some(i) = doc.within(it[nth], 0x0028_3002) else { return .None }
+    let .Some(j) = doc.within(it[nth], 0x0028_3006) else { return .None }
+    let desc = doc.els[i]
+    let data = doc.els[j]
+    if desc.len < 6 { return .None }
+    let n = u16_at(d, desc.at, doc.big).to_u64()
+    if n == 0 { n = 65536 }
+    let first = u16_at(d, desc.at + 2, doc.big).to_i64()
+    if (signed || desc.vr == vr('S', 'S')) && first >= 32768 { first -= 65536 }
+    let bits = u16_at(d, desc.at + 4, doc.big).to_u64()
+    // Usually 16-bit words; some old files pack 8-bit entries in bytes.
+    if data.len >= 2 * n { return .Some(Lut { first, bits, at: data.at, n, wide: true }) }
+    if data.len >= n && bits <= 8 { return .Some(Lut { first, bits, at: data.at, n, wide: false }) }
+    // Shorter than promised: use what is there.
+    if data.len >= 4 { return .Some(Lut { first, bits, at: data.at, n: data.len / 2, wide: true }) }
+    .None
+}
+
+@inline
+fn Lut.get(l: Lut, d: [u8], big: bool, x: i64) -> f64 {
+    let i = std.num.clamp(x - l.first, 0, l.n.to_i64() - 1).to_u64()
+    if l.wide { u16_at(d, l.at + 2 * i, big).to_f64() } else { d[l.at + i].to_f64() }
+}
+
+/// The value of a brightness table that means white. The file says how many bits its entries use, but Agfa and GE machines write 16
+/// where they use 10, 12, 14 or 15, and the film would open all black or, stored the other way round, all white. So when the largest
+/// entry stays below half of what the file says, look at it: does it fill a smaller range of whole bits, as the tables of all these
+/// machines do (94% and more), or use less than an eighth of the range? Then that smaller range is meant. Any other table is taken at its word.
+fn white_of(bits: u64, largest: u64) -> u64 {
+    let said: u64 = if bits >= 1 && bits <= 16 { (1u64 << bits) - 1 } else { 0 }
+    let need: u64 = 1
+    while need < largest { need = 2 * need + 1 }
+    if largest > said || (need < said && (8 * largest >= 7 * need || 8 * largest < said)) { need } else { said }
+}
+
+/// Brightness table `nth` of those that can be used, counted from 1, and its white. One without entries, or with the same entry
+/// everywhere, shows nothing and does not count.
+priv fn Doc.table(doc: Doc, d: [u8], nth: u64, signed: bool) -> Option<(Lut, f64)> {
+    let .Some(s) = doc.at_top(0x0028_3010) else { return .None }
+    let k: u64 = 0
+    for i in 0..doc.items(s).len() {
+        let .Some(l) = doc.lut_at(d, 0x0028_3010, i, signed) else { continue }
+        let lo: u64 = 65535
+        let hi: u64 = 0
+        for j in 0..l.n {
+            let v = (if l.wide { u16_at(d, l.at + 2 * j, doc.big).to_u64() } else { d[l.at + j].to_u64() })
+            if v < lo { lo = v }
+            if v > hi { hi = v }
+        }
+        if lo >= hi { continue }
+        k += 1
+        if k == nth { return .Some((l, white_of(l.bits, hi).to_f64())) }
+    }
+    .None
+}
+
+/// How many brightness tables the file carries, see `Doc.table`.
+pub fn Doc.tables(doc: Doc, d: [u8]) -> u64 {
+    let n: u64 = 0
+    while doc.table(d, n + 1, false).is_some() { n += 1 }
+    n
+}
+
+/// Slope and intercept of one frame.
+pub fn Doc.rescale(doc: Doc, d: [u8], g: Groups, frame: u64) -> (f64, f64) {
+    let slope = doc.frame_number(d, g, frame, PIXEL_VALUES, 0x0028_1053, 0) ?? 1.0
+    (if slope == 0.0 { 1.0 } else { slope }, doc.frame_number(d, g, frame, PIXEL_VALUES, 0x0028_1052, 0) ?? 0.0)
+}
+
+/// Are the real values of a frame Hounsfield units? Only when a CT file turns its numbers into them and names no other unit.
+pub fn Doc.hounsfield(doc: Doc, d: [u8], g: Groups, frame: u64) -> bool {
+    let .Some(m) = doc.find(0x0008_0060) else { return false }
+    if !text_of(d, m).eq(b"CT") || doc.for_frame(g, frame, PIXEL_VALUES, 0x0028_1052).is_none() { return false }
+    let .Some(u) = doc.for_frame(g, frame, PIXEL_VALUES, 0x0028_1054) else { return true }
+    let t = text_of(d, u)
+    t.len() == 0 || t.eq(b"HU")
+}
+
+/// Modality step only: what one stored value means (Hounsfield units on CT, for example).
+pub fn Doc.modality(doc: Doc, d: [u8], g: Groups, frame: u64, signed: bool, stored: f64) -> f64 {
+    if doc.lut_at(d, 0x0028_3000, 0, signed) is .Some(l) { return l.get(d, doc.big, stored.to_i64()) }
+    let (slope, inter) = doc.rescale(d, g, frame)
+    stored * slope + inter
+}
+
+/// The windows the file suggests for a frame, in order.
+pub fn Doc.windows(doc: Doc, d: [u8], g: Groups, frame: u64) -> Vec<Voi> {
+    let out: Vec<Voi> = []
+    let kind: u32 = 0
+    if doc.for_frame(g, frame, FRAME_VOI, 0x0028_1056) is .Some(e) {
+        let t = text_of(d, e)
+        if t.eq(b"LINEAR_EXACT") { kind = 1 }
+        if t.eq(b"SIGMOID") { kind = 2 }
+    }
+    for k in 0..16u64 {
+        let .Some(c) = doc.frame_number(d, g, frame, FRAME_VOI, 0x0028_1050, k) else { break }
+        let w = doc.frame_number(d, g, frame, FRAME_VOI, 0x0028_1051, k) ?? 0.0
+        if w > 0.0 { out.push(Voi { center: c, width: w, kind, nth: k }) }
+    }
+    out
+}
+
+/// What a picture can be shown with: windows from the pixels themselves, with the 1st to 99th percentile and with everything, and
+/// the brightness to start with.
+@derive(Copy)
+pub struct Looks {
+    pub auto: Voi
+    pub full: Voi
+    pub first: Voi
+}
+
+/// To start with, the file's first window or else its first table. A film's own window can belong to another kind of picture, as when a
+/// CT's was copied into an X-ray: nearly all of the film would be one even white or black. Then the pixels decide, see `Doc.beside`.
+/// Slices of a body keep theirs, since an empty slice at the end of a scan should stay as dark as it is.
+pub fn Doc.looks(doc: Doc, d: [u8], g: Groups, frame: u64, f: Info, px: [u16]) -> Looks {
+    let s = [0.0f64; 4]
+    let h = tally(px, doc.padding(d, f))
+    four_of(h, mut s)
+    let auto = doc.window_from(d, g, frame, f, s, false)
+    let full = doc.window_from(d, g, frame, f, s, true)
+    let own = doc.windows(d, g, frame)
+    let first = if own.len() > 0 { own[0] } else if doc.table(d, 1, false).is_some() { Voi { table: 1 } } else { auto }
+    if s[1] > s[0] && f.frames == 1 && (own.len() > 0 || first.table > 0) && doc.plane(d, g, frame).is_none() {
+        let bias = if f.store.signed { 32768.0 } else { 0.0 }
+        let a = doc.modality(d, g, frame, f.store.signed, s[0] - bias)
+        let b = doc.modality(d, g, frame, f.store.signed, s[1] - bias)
+        let (lo, hi) = (std.num.min(a, b), std.num.max(a, b))
+        if first.table > 0 {
+            if doc.table(d, 1, f.store.signed || lo < 0.0) is .Some(t) { if t.0.get(d, doc.big, lo.to_i64()) == t.0.get(d, doc.big, hi.to_i64()) && doc.even(d, t.0, lo.to_i64(), hi.to_i64()) { first = auto } }
+        } else if std.f64.abs(first.center - auto.center) > auto.width / 2.0 && doc.beside(d, g, frame, f, h, first) { first = auto }
+    }
+    Looks { auto, full, first }
+}
+
+/// Does a window leave out most of a film? Asked only when the middle of it, too, lies outside nearly all values: a baby's hand on a large
+/// plate is a small part of the pixels, and its window is right. The share of the pixels beyond one end decides. The most common value is
+/// not counted, since the field around a hand or a breast is often one single value. Tried on 301 public films: of those with a window
+/// that fits, none loses more than 0.62 this way, and 0.75 and more is lost where a chest film carries a CT's window. What would turn
+/// white is never background, so there 0.7 is enough; for black it takes 0.8. Test patterns have few values and are left as they are.
+priv fn Doc.beside(doc: Doc, d: [u8], g: Groups, frame: u64, f: Info, h: [u32], w: Voi) -> bool {
+    let bias: i64 = if f.store.signed { 32768 } else { 0 }
+    let (slope, inter) = doc.rescale(d, g, frame)
+    let ml = doc.lut_at(d, 0x0028_3000, 0, f.store.signed)
+    let all: u64 = 0
+    let most: u32 = 0
+    for c in h {
+        all += c.to_u64()
+        if c > most { most = c }
+    }
+    let below: u64 = 0
+    let above: u64 = 0
+    let skipped = false
+    let kinds: u64 = 0
+    for i in 0..h.len() {
+        if h[i] == 0 { continue }
+        kinds += 1
+        if h[i] == most && !skipped {
+            skipped = true
+            continue
+        }
+        let s = i.to_i64() - bias
+        let x = if ml is .Some(l) { l.get(d, doc.big, s) } else { s.to_f64() * slope + inter }
+        if x <= w.center - w.width / 2.0 { below += h[i].to_u64() }
+        if x >= w.center + w.width / 2.0 { above += h[i].to_u64() }
+    }
+    let rest = (all - most.to_u64()).to_f64()
+    if kinds < 64 { return false }
+    let (white, black) = if doc.dark_up(d, f) { (below, above) } else { (above, below) }
+    white.to_f64() > 0.7 * rest || black.to_f64() > 0.8 * rest
+}
+
+/// The brightness that is asked for, or the one to start with where it asks for a table that this file does not have: the next film of a
+/// series can come without.
+fn Doc.asked(doc: Doc, d: [u8], v: Voi, first: Voi) -> Voi {
+    if v.table == 0 || doc.table(d, v.table, false).is_some() { return v }
+    let out = first
+    out.invert = v.invert
+    out
+}
+
+/// Does a table give the same gray for everything between two values?
+priv fn Doc.even(doc: Doc, d: [u8], t: Lut, lo: i64, hi: i64) -> bool {
+    let v = t.get(d, doc.big, lo)
+    let i = std.num.max(lo, t.first)
+    let end = std.num.min(hi, t.first + t.n.to_i64() - 1)
+    while i <= end {
+        if t.get(d, doc.big, i) != v { return false }
+        i += 1
+    }
+    true
+}
+
+/// A window from the pixels themselves: the 1st to 99th percentile (or everything, with `all`).
+pub fn Doc.auto_window(doc: Doc, d: [u8], g: Groups, frame: u64, f: Info, px: [u16], all: bool) -> Voi {
+    let s = [0.0f64; 4]
+    stats(px, doc.padding(d, f), mut s)
+    doc.window_from(d, g, frame, f, s, all)
+}
+
+/// `s` as `stats` made it.
+priv fn Doc.window_from(doc: Doc, d: [u8], g: Groups, frame: u64, f: Info, s: [f64; 4], all: bool) -> Voi {
+    let bias = if f.store.signed { 32768.0 } else { 0.0 }
+    let a = doc.modality(d, g, frame, f.store.signed, (if all { s[0] } else { s[2] }) - bias)
+    let b = doc.modality(d, g, frame, f.store.signed, (if all { s[1] } else { s[3] }) - bias)
+    // Both ends belong to the window, so it is one stored value wider than their distance. Where a step is less than 1, as in
+    // diffusion maps, a full 1 would drown the picture.
+    let step = if f.store.stored == 1 { 0.0 } else if doc.at_top(0x0028_3000).is_some() { 1.0 } else { std.num.min(std.f64.abs(doc.rescale(d, g, frame).0), 1.0) }
+    let far = std.f64.abs(b - a)
+    let width = far + step
+    if width <= 0.0 { width = 1e-3 }
+    Voi { center: (a + b) / 2.0 + (if step > 0.0 { step } else { 1.0 }) / 2.0, width, kind: if far < 4.0 { 1 } else { 0 } }
+}
+
+/// The padding values, first and last, as our biased stored values; -1 when the file names none.
+pub fn Doc.padding(doc: Doc, d: [u8], f: Info) -> (i64, i64) {
+    if f.nc != 1 || f.store.alloc <= 1 { return (-1, -1) }
+    let out = [-1i64, -1]
+    let k: u64 = 0
+    for t in [0x0028_0120u32, 0x0028_0121] {
+        if doc.find(t) is .Some(e) {
+            if e.len >= 2 {
+                let p = u16_at(d, e.at, doc.big).to_i64()
+                out[k] = if f.store.signed { (p + 32768) & 65535 } else { p }
+            }
+        }
+        k += 1
+    }
+    if out[0] < 0 { return (-1, -1) }
+    if out[1] < 0 { return (out[0], out[0]) }
+    (std.num.min(out[0], out[1]), std.num.max(out[0], out[1]))
+}
+
+/// Is the picture stored upside down in brightness, so that large values are dark?
+pub fn Doc.dark_up(doc: Doc, d: [u8], f: Info) -> bool {
+    if f.mono1 { return true }
+    let .Some(e) = doc.find(0x2050_0020) else { return false }
+    f.nc == 1 && text_of(d, e).eq(b"INVERSE")
+}
+
+/// Fill `out` (65,536 entries, indexed by our biased stored value) with gray levels from 0 to 1.
+priv fn Doc.curve(doc: Doc, d: [u8], g: Groups, frame: u64, f: Info, v: Voi, mut out: [f32]) fails { Bad } {
+    if out.len() != 65536 { fail .BufferTooSmall }
+    let bias: i64 = if f.store.signed { 32768 } else { 0 }
+    let (slope, inter) = doc.rescale(d, g, frame)
+    let ml = doc.lut_at(d, 0x0028_3000, 0, f.store.signed)
+    let vl: Option<(Lut, f64)> = if v.table > 0 { doc.table(d, v.table, f.store.signed || inter < 0.0) } else { .None }
+    let has_ml = ml.is_some()
+    let has_vl = vl.is_some()
+    let none = Lut { first: 0, bits: 1, at: 0, n: 1, wide: false }
+    let m = ml ?? none
+    let (t, top) = vl ?? (none, 1.0f64)
+    // A linear window below 1 is against the rules. Some files with small real values have one: draw it as it is meant.
+    let kind: u32 = if v.kind == 0 && v.width > 0.0 && v.width < 1.0 { 1 } else { v.kind }
+    let w = std.num.max(v.width, if kind == 0 { 1.0 } else { 1e-9 })
+    let flip = v.invert != doc.dark_up(d, f)
+    for i in 0..65536u64 {
+        let s = i.to_i64() - bias
+        let x = if has_ml { m.get(d, doc.big, s) } else { s.to_f64() * slope + inter }
+        let y = 0.0f64
+        if has_vl {
+            y = t.get(d, doc.big, x.to_i64()) / top
+        } else if kind == 2 {
+            y = 1.0 / (1.0 + std.f64.exp(-4.0 * (x - v.center) / w))
+        } else if kind == 1 {
+            y = (x - v.center) / w + 0.5
+        } else if w <= 1.0 {
+            y = if x <= v.center - 0.5 { 0.0 } else { 1.0 }
+        } else {
+            y = (x - (v.center - 0.5)) / (w - 1.0) + 0.5
+        }
+        if y < 0.0 { y = 0.0 }
+        if y > 1.0 { y = 1.0 }
+        if flip { y = 1.0 - y }
+        out[i] = y.to_f32()
+    }
+    // Padding outside the exposed field is always black.
+    let pad = doc.padding(d, f)
+    if pad.0 >= 0 { for i in pad.0..pad.1 + 1 { out[i.to_u64()] = 0.0 } }
+}
+
+/// The whole gray pipeline as one table, for 8-bit screens and pictures.
+pub fn Doc.build_lut(doc: Doc, d: [u8], g: Groups, frame: u64, f: Info, v: Voi, mut out: [u8]) fails { Bad } {
+    if out.len() != 65536 { fail .BufferTooSmall }
+    let t = Vec.filled<f32>(65536, 0.0)
+    doc.curve(d, g, frame, f, v, mut t)?
+    for i in 0..65536u64 { out[i] = (t[i] * 255.0 + 0.5).to_u8() }
+}
+
+/// The same with 16-bit gray levels.
+pub fn Doc.build_lut_16(doc: Doc, d: [u8], g: Groups, frame: u64, f: Info, v: Voi, mut out: [u16]) fails { Bad } {
+    if out.len() != 65536 { fail .BufferTooSmall }
+    let t = Vec.filled<f32>(65536, 0.0)
+    doc.curve(d, g, frame, f, v, mut t)?
+    for i in 0..65536u64 { out[i] = (t[i] * 65535.0 + 0.5).to_u16() }
+}
+
+/// Smallest, largest, and the 1st and 99th percentile of the biased stored values, skipping padding.
+pub fn stats(px: [u16], skip: (i64, i64), mut out: [f64]) { four_of(tally(px, skip), mut out) }
+
+/// How often each value occurs, padding left out.
+priv fn tally(px: [u16], skip: (i64, i64)) -> Vec<u32> {
+    let h = Vec.filled<u32>(65536, 0)
+    count(px, mut h.items.slice_mut(0, 65536))
+    if skip.0 >= 0 { for i in skip.0..std.num.min(skip.1, 65535) + 1 { h[i.to_u64()] = 0 } }
+    h
+}
+
+priv fn four_of(h: [u32], mut out: [f64]) {
+    if out.len() < 4 { return }
+    let n: u64 = 0
+    let lo: i64 = -1
+    let hi: i64 = 0
+    for i in 0..65536u64 {
+        if h[i] > 0 {
+            if lo < 0 { lo = i.to_i64() }
+            hi = i.to_i64()
+            n += h[i].to_u64()
+        }
+    }
+    let a = n / 100
+    let b = n - n / 100
+    let p1 = lo
+    let p99 = hi
+    let sum: u64 = 0
+    for i in 0..65536u64 {
+        let c = h[i].to_u64()
+        if sum <= a && sum + c > a { p1 = i.to_i64() }
+        if sum < b && sum + c >= b { p99 = i.to_i64() }
+        sum += c
+    }
+    out[0] = std.num.max(lo, 0).to_f64()
+    out[1] = hi.to_f64()
+    out[2] = std.num.max(p1, 0).to_f64()
+    out[3] = p99.to_f64()
+}
+
+@overflow(wrap)
+priv fn count(px: [u16], mut h: [u32]) {
+    if h.len() != 65536 { return }
+    for v in px { h[v.to_u64()] += 1 }
+}
+
+/// Half-size copy, each value the rounded mean of a 2 x 2 block (edges repeat).
+pub fn half(px: [u16], w: u64, h: u64, nc: u64, mut out: [u16]) fails { Bad } {
+    let hw = (w + 1) / 2
+    let hh = (h + 1) / 2
+    if px.len() < w * h * nc || out.len() < hw * hh * nc { fail .BufferTooSmall }
+    for y in 0..hh {
+        let a = 2 * y * w * nc
+        let b = if 2 * y + 1 < h { a + w * nc } else { a }
+        let o = y * hw * nc
+        if nc == 1 {
+            half_row(px[a..a + w], px[b..b + w], mut out[o..o + hw])
+        } else {
+            for x in 0..hw {
+                let r = if 2 * x + 1 < w { nc } else { 0 }
+                for c in 0..nc {
+                    let i = 2 * x * nc + c
+                    let s = px[a + i].to_u32() + px[a + i + r].to_u32() + px[b + i].to_u32() + px[b + i + r].to_u32()
+                    out[o + x * nc + c] = ((s + 2) >> 2).to_u16()
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn half_row(a: [u16], b: [u16], mut out: [u16]) {
+    let w = a.len()
+    if b.len() != w || out.len() != (w + 1) / 2 || w > 65536 { return }
+    let n = w / 2
+    for x in 0..n {
+        let s = a[2 * x].to_u32() + a[2 * x + 1].to_u32() + b[2 * x].to_u32() + b[2 * x + 1].to_u32()
+        out[x] = ((s + 2) >> 2).to_u16()
+    }
+    if (w & 1) == 1 {
+        out[n] = ((a[w - 1].to_u32() + b[w - 1].to_u32() + 1) >> 1).to_u16()
+    }
+}
+
+/// Where a screen pixel lands in the image: u = m0 x + m1 y + m2, v = m3 x + m4 y + m5
+/// (image coordinates count from the top-left corner of the first pixel).
+pub fn draw(px: [u16], w: u64, h: u64, nc: u64, lut: [u8], m: [f64], back: u32, cw: u64, ch: u64, mut out: [u32]) fails { Bad } {
+    if m.len() < 6 || (nc == 1 && lut.len() != 65536) || px.len() < w * h * nc || out.len() < cw * ch { fail .BufferTooSmall }
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || cw > 16384 || ch > 16384 { fail .BadSize }
+    if m[1] == 0.0 && m[3] == 0.0 && nc == 1 && w > 1 {
+        draw_straight(px, w, h, lut, m, back, cw, ch, mut out)
+        return
+    }
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    for y in 0..ch {
+        let u0 = m[1] * (y.to_f64() + 0.5) + m[2]
+        let v0 = m[4] * (y.to_f64() + 0.5) + m[5]
+        for x in 0..cw {
+            let u = m[0] * (x.to_f64() + 0.5) + u0
+            let v = m[3] * (x.to_f64() + 0.5) + v0
+            if !(u >= 0.0 && v >= 0.0 && u < wf && v < hf) {
+                out[y * cw + x] = back
+                continue
+            }
+            let (x0, x1, fx) = tap(u, w)
+            let (y0, y1, fy) = tap(v, h)
+            if nc == 1 {
+                let a = px[y0 * w + x0].to_u32() * (256 - fx) + px[y0 * w + x1].to_u32() * fx
+                let b = px[y1 * w + x0].to_u32() * (256 - fx) + px[y1 * w + x1].to_u32() * fx
+                let s = ((a >> 4) * (256 - fy) + (b >> 4) * fy + 2048) >> 12
+                let g = lut[(s & 65535).to_u64()].to_u32()
+                out[y * cw + x] = 0xFF00_0000 | (g << 16) | (g << 8) | g
+            } else {
+                let c: u32 = 0xFF00_0000
+                for k in 0..3u64 {
+                    let a = px[(y0 * w + x0) * nc + k].to_u32() * (256 - fx) + px[(y0 * w + x1) * nc + k].to_u32() * fx
+                    let b = px[(y1 * w + x0) * nc + k].to_u32() * (256 - fx) + px[(y1 * w + x1) * nc + k].to_u32() * fx
+                    let s = (a * (256 - fy) + b * fy + 32768) >> 16
+                    c |= std.num.min(s, 255) << (8 * k).to_u32()
+                }
+                out[y * cw + x] = c
+            }
+        }
+    }
+}
+
+/// The two neighbours and the weight of the second (0..255) for a position along one axis.
+@inline(always)
+priv fn tap(u: f64, n: u64) -> (u64, u64, u32) {
+    let p = std.num.max(u - 0.5, 0.0)
+    let i = p.to_u64()
+    if i + 1 >= n { return (n - 1, n - 1, 0) }
+    (i, i + 1, ((p - i.to_f64()) * 256.0).to_u32())
+}
+
+/// No rotation: the column taps are the same on every row, so work them out once.
+priv fn draw_straight(px: [u16], w: u64, h: u64, lut: [u8], m: [f64], back: u32, cw: u64, ch: u64, mut out: [u32]) {
+    let cols: Vec<u32> = []
+    let first = cw
+    let last: u64 = 0
+    for x in 0..cw {
+        let u = m[0] * (x.to_f64() + 0.5) + m[2]
+        if u >= 0.0 && u < w.to_f64() {
+            let (a, _, f) = tap(u, w)
+            // Packed: left column << 9 | weight. The right neighbour is always column + 1.
+            let a2 = if a + 1 >= w && w > 1 { w - 2 } else { a }
+            let f2: u32 = if a2 != a { 256 } else { f }
+            cols.push((a2.to_u32() << 9) | f2)
+            if first == cw { first = x }
+            last = x + 1
+        }
+    }
+    for y in 0..ch {
+        let row = y * cw
+        let v = m[4] * (y.to_f64() + 0.5) + m[5]
+        if !(v >= 0.0 && v < h.to_f64()) || w < 2 || last == 0 {
+            fill(mut out[row..row + cw], back)
+            continue
+        }
+        fill(mut out[row..row + first], back)
+        fill(mut out[row + last..row + cw], back)
+        let (y0, y1, fy) = tap(v, h)
+        blend(px[y0 * w..(y0 + 1) * w], px[y1 * w..(y1 + 1) * w], fy, cols.view_of(), lut, mut out[row + first..row + last])
+    }
+}
+
+priv fn fill(mut out: [u32], v: u32) { for i in 0..out.len() { out[i] = v } }
+
+@overflow(wrap)
+priv fn blend(top: [u16], bot: [u16], fy: u32, cols: [u32], lut: [u8], mut out: [u32]) {
+    let n = out.len()
+    if cols.len() != n || lut.len() != 65536 || bot.len() != top.len() || top.len() < 2 { return }
+    let lim = top.len() - 2
+    for x in 0..n {
+        let c = cols[x]
+        let i = std.num.min((c >> 9).to_u64(), lim)
+        let f = c & 511
+        let a = top[i].to_u32() * (256 - f) + top[i + 1].to_u32() * f
+        let b = bot[i].to_u32() * (256 - f) + bot[i + 1].to_u32() * f
+        let s = ((a >> 4) * (256 - fy) + (b >> 4) * fy + 2048) >> 12
+        let g = lut[(s & 65535).to_u64()].to_u32()
+        out[x] = 0xFF00_0000 | (g << 16) | (g << 8) | g
+    }
+}
+
+/// Draw a yes-or-no mask over a finished picture. Thin lines stay visible when zoomed out, because a screen
+/// pixel is marked when any mask pixel under it is.
+pub fn draw_mask(mask: [u8], w: u64, h: u64, m: [f64], color: u32, cw: u64, ch: u64, mut out: [u32]) fails { Bad } {
+    if m.len() < 6 || mask.len() < w * h || out.len() < cw * ch { fail .BufferTooSmall }
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || cw > 16384 || ch > 16384 { fail .BadSize }
+    let r = std.num.min(std.num.max(std.f64.abs(m[0]) + std.f64.abs(m[1]), std.f64.abs(m[3]) + std.f64.abs(m[4])), 64.0) / 2.0
+    for y in 0..ch {
+        for x in 0..cw {
+            let u = m[0] * (x.to_f64() + 0.5) + m[1] * (y.to_f64() + 0.5) + m[2]
+            let v = m[3] * (x.to_f64() + 0.5) + m[4] * (y.to_f64() + 0.5) + m[5]
+            if !(u >= 0.0 && v >= 0.0 && u < w.to_f64() && v < h.to_f64()) { continue }
+            let hit = mask[v.to_u64() * w + u.to_u64()] != 0
+            if !hit && r > 0.5 {
+                let x0 = std.num.max(u - r + 0.5, 0.0).to_u64()
+                let x1 = std.num.min((u + r + 0.5).to_u64(), w)
+                let y0 = std.num.max(v - r + 0.5, 0.0).to_u64()
+                let y1 = std.num.min((v + r + 0.5).to_u64(), h)
+                for j in y0..y1 { for i in x0..x1 { if mask[j * w + i] != 0 { hit = true } } }
+            }
+            if hit { out[y * cw + x] = color }
+        }
+    }
+}

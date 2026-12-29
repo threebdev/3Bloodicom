@@ -1,0 +1,424 @@
+namespace bloodicom
+
+// JPEG 2000 tier 1: one code block's bit planes through the MQ arithmetic decoder.
+//
+// Each stripe column (four coefficients) owns one u32 of flags, so whole columns can be skipped:
+//   bits 0..18   significance of a 3-wide, 6-tall window (row above, four rows, row below)
+//   bits 18..24  signs of the six cells in this column
+//   bits 24..28  already refined once,  bits 28..32  visited in this bit plane
+// (The packed-column idea is the one OpenJPEG 2.x uses; the code is written from the standard.)
+
+/// The arithmetic decoder. `d` is how much probability can still be taken from both the interval and the
+/// code before anything interesting can happen (Taubman's "D register"): the usual symbol costs one
+/// subtraction and one test. The true interval is a + d, the true code c + (d << P). Below bit P wait
+/// `ct` bits read ahead, usually four bytes at a time.
+@derive(Copy)
+struct Mq {
+    c: i64
+    a: i64
+    d: i64
+    ct: i64
+    at: u64
+}
+
+const SIG: u32 = 0x3FFFF
+const SELF: u32 = 0x2490
+const PI: u32 = 0xF000_0000
+
+struct T1 {
+    flags: [u32; 4096]
+    data: [i32; 4096]
+    /// Segment bytes plus two FF guard bytes.
+    buf: std.bytes.Bytes
+    cx: [u32; 32]
+}
+
+fn T1.new() -> T1 {
+    T1 { flags: [0u32; 4096], data: [0i32; 4096], buf: std.bytes.Bytes.new(), cx: [0u32; 32] }
+}
+
+fn T1.reset(mut t: T1) {
+    t.cx = [MQ[0]; 32]
+    t.cx[0] = MQ[8]
+    t.cx[17] = MQ[6]
+    t.cx[18] = MQ[92]
+}
+
+const P: i64 = 47
+
+/// Read ahead until more than 15 bits wait. Needs at most 15 waiting on entry.
+@inline(always)
+@overflow(wrap)
+priv fn Mq.fill(mut m: Mq, d: [u8]) {
+    if m.at + 8 <= d.len() {
+        let w = std.bytes.load_u64_be(d, m.at)
+        let n = w ^ 0xFFFF_FFFF_FFFF_FFFF
+        if (n.wrapping_sub(0x0101_0101_0101_0101) & w & 0x8080_8080_8080_8080) == 0 {
+            m.c += ((w >> 24) & 0xFFFF_FFFF).to_i64() << (P - 32 - m.ct)
+            m.at += 4
+            m.ct += 32
+            return
+        }
+    }
+    let (c, ct, at) = fill_slow(m.c, m.ct, m.at, d)
+    m.c = c
+    m.ct = ct
+    m.at = at
+}
+
+/// Byte by byte: after FF only seven bits, and past the end or at a marker nothing but ones.
+@inline(never)
+@overflow(wrap)
+priv fn fill_slow(c0: i64, ct0: i64, at0: u64, d: [u8]) -> (i64, i64, u64) {
+    let c = c0
+    let ct = ct0
+    let at = at0
+    while ct <= 31 {
+        let next: i64 = if at + 1 < d.len() { d[at + 1].to_i64() } else { 0xFF }
+        if at + 1 >= d.len() || (d[at] == 0xFF && next > 0x8F) {
+            c += 0xFFi64 << (P - 8 - ct)
+            ct += 8
+        } else if d[at] == 0xFF {
+            at += 1
+            c += next << (P - 7 - ct)
+            ct += 7
+        } else {
+            at += 1
+            c += next << (P - 8 - ct)
+            ct += 8
+        }
+    }
+    (c, ct, at)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Mq.split(mut m: Mq) {
+    let d = std.num.min(m.a - 0x8000, m.c >> P)
+    m.d = d
+    m.a -= d
+    m.c -= d << P
+}
+
+@overflow(wrap)
+fn Mq.start(d: [u8]) -> Mq {
+    let first: i64 = if d.len() > 0 { d[0].to_i64() } else { 0xFF }
+    // The first byte sits seven bits up, with nothing read ahead: seven more bits complete the code.
+    let m = Mq { c: first << P, a: 0x8000, d: 0, ct: 0, at: 0 }
+    m.fill(d)
+    m.c = m.c << 7
+    m.ct -= 7
+    m.split()
+    m
+}
+
+/// A context holds its whole table row, so the usual symbol needs no second look-up:
+/// bits 0..15 probability, bit 15 likely symbol, 16..24 and 24..32 next rows.
+@inline(always)
+@overflow(wrap)
+priv fn Mq.bit(mut m: Mq, d: [u8], mut cx: [u32; 32], k: u32) -> u32 {
+    let ki = (k & 31).to_u64()
+    let e = cx[ki]
+    let qe = (e & 0x7FFF).to_i64()
+    m.d -= qe
+    if m.d >= 0 { return (e >> 15) & 1 }
+    // Both outcomes are common here, so choose without branches.
+    let a = m.a + m.d
+    let c = m.c + (m.d << P)
+    let lps = c >> 63
+    let less: u32 = if a < qe { 1 } else { 0 }
+    let swap = (lps & 1).to_u32() ^ less
+    a = a ^ ((a ^ qe) & lps)
+    c += (qe << P) & lps
+    cx[ki] = MQ[((e >> (16 + 8 * swap)) & 127).to_u64()]
+    let n = (std.u32.leading_zeros(a.to_u32()) - 16).to_i64()
+    m.a = a << n
+    m.c = c << n
+    m.ct -= n
+    if m.ct < 15 { m.fill(d) }
+    m.split()
+    ((e >> 15) & 1) ^ swap
+}
+
+/// Raw (bypass) bit.
+@inline(always)
+@overflow(wrap)
+priv fn Mq.raw(mut m: Mq, d: [u8]) -> u32 {
+    if m.ct == 0 {
+        let next: i64 = if m.at < d.len() { d[m.at].to_i64() } else { 0xFF }
+        if m.c == 0xFF {
+            if next > 0x8F {
+                m.ct = 8
+            } else {
+                m.c = next
+                m.at += 1
+                m.ct = 7
+            }
+        } else {
+            m.c = next
+            m.at += 1
+            m.ct = 8
+        }
+    }
+    m.ct -= 1
+    ((m.c >> m.ct) & 1).to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sign_index(f: [u32; 4096], p: u64, r: u32) -> u64 {
+    let me = f[(p) & 4095]
+    let w = f[(p - 1) & 4095]
+    let e = f[(p + 1) & 4095]
+    let v = ((me >> (3 + 3 * r)) & 1) | (((w >> (19 + r)) & 1) << 1) | (((me >> (5 + 3 * r)) & 1) << 2)
+        | (((e >> (19 + r)) & 1) << 3) | (((me >> (1 + 3 * r)) & 1) << 4) | (((me >> (18 + r)) & 1) << 5)
+        | (((me >> (7 + 3 * r)) & 1) << 6) | (((me >> (20 + r)) & 1) << 7)
+    v.to_u64()
+}
+
+/// Mark row `r` of column `p` significant with sign `s`, in it and its eight neighbours.
+@inline(always)
+@overflow(wrap)
+priv fn mark(mut f: [u32; 4096], p: u64, fw: u64, r: u32, s: u32, causal: bool) {
+    f[(p) & 4095] |= (1u32 << (4 + 3 * r)) | (s << (19 + r))
+    f[(p - 1) & 4095] |= 1u32 << (5 + 3 * r)
+    f[(p + 1) & 4095] |= 1u32 << (3 + 3 * r)
+    if r == 0 && !causal {
+        let n = p - fw
+        f[(n - 1) & 4095] |= 1u32 << 17
+        f[(n) & 4095] |= (1u32 << 16) | (s << 23)
+        f[(n + 1) & 4095] |= 1u32 << 15
+    }
+    if r == 3 {
+        let n = p + fw
+        f[(n - 1) & 4095] |= 1u32 << 2
+        f[(n) & 4095] |= (1u32 << 1) | (s << 18)
+        f[(n + 1) & 4095] |= 1u32
+    }
+}
+
+@derive(Copy)
+struct BitPlane {
+    w: u64
+    h: u64
+    fw: u64
+    zc: u64
+    bp: u32
+    raw: bool
+    causal: bool
+}
+
+/// Which of the four rows have their "visited" bit set, moved onto the rows' own significance bits.
+const SPREAD: [u32; 16] = [0x0, 0x10, 0x80, 0x90, 0x400, 0x410, 0x480, 0x490, 0x2000, 0x2010, 0x2080, 0x2090, 0x2400, 0x2410, 0x2480, 0x2490]
+
+/// Rows (at bits 0, 3, 6, 9) that are not significant but have a significant neighbour.
+@inline(always)
+@overflow(wrap)
+priv fn near(g: u32) -> u32 {
+    let t = (g | (g >> 1) | (g >> 2)) & 0x9249
+    (t | (t >> 3) | (t >> 6)) & ((g >> 4) ^ 0xFFFF_FFFF) & 0x249
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn sig_pass(mut f: [u32; 4096], mut v: [i32; 4096], mut cx: [u32; 32], mut mq: Mq, d: [u8], q: BitPlane, raw: bool) {
+    let m = mq
+    let val = 3i32 << q.bp.to_i32()
+    let w = q.w
+    let y: u64 = 0
+    let row = q.fw
+    while y < q.h {
+        let keep: u32 = if q.h - y >= 4 { 0x249 } else { (1u32 << (3 * (q.h - y).to_u32())) - 1 }
+        for x in 0..w {
+            let p = row + 1 + x
+            let g = f[p & 4095]
+            let todo = near(g) & keep
+            while todo != 0 {
+                let r3 = std.u32.trailing_zeros(todo)
+                let win = (g >> r3) & 0x1FF
+                let r = (r3 * 11) >> 5
+                g |= 1u32 << (28 + r)
+                todo &= todo - 1
+                let one = if raw { m.raw(d) } else { m.bit(d, mut cx, ZC[(q.zc + win.to_u64()) & 2047].to_u32()) }
+                if one == 1 {
+                    let s: u32 = 0
+                    if raw {
+                        s = m.raw(d)
+                    } else {
+                        let k = SC[sign_index(f, p, r) & 255].to_u32()
+                        s = m.bit(d, mut cx, k >> 1) ^ (k & 1)
+                    }
+                    v[(y * w + x + r.to_u64() * w) & 4095] = if s == 1 { 0 - val } else { val }
+                    f[p & 4095] = g
+                    mark(mut f, p, q.fw, r, s, q.causal)
+                    g = f[p & 4095]
+                    // A new neighbour can wake only the rows still ahead.
+                    todo = near(g) & keep & (0xFFFF_FFFEu32 << r3)
+                }
+            }
+            f[p & 4095] = g
+        }
+        y += 4
+        row += q.fw
+    }
+    mq = m
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn ref_pass(mut f: [u32; 4096], mut v: [i32; 4096], mut cx: [u32; 32], mut mq: Mq, d: [u8], q: BitPlane, raw: bool) {
+    let m = mq
+    let half = 1i32 << q.bp.to_i32()
+    let w = q.w
+    let y: u64 = 0
+    let row = q.fw
+    while y < q.h {
+        for x in 0..w {
+            let p = row + 1 + x
+            let g = f[p & 4095]
+            // Rows that are significant and were not visited in this plane.
+            let todo = g & SELF & (SPREAD[(g >> 28).to_u64() & 15] ^ 0xFFFF_FFFF)
+            if todo == 0 { continue }
+            let at = y * w + x
+            let seen: u32 = 0
+            while todo != 0 {
+                let r3 = std.u32.trailing_zeros(todo) - 4
+                let r = (r3 * 11) >> 5
+                todo &= todo - 1
+                let one: u32 = 0
+                if raw {
+                    one = m.raw(d)
+                } else {
+                    let k: u32 = if (g & (1u32 << (24 + r))) != 0 { 16 } else if ((g >> r3) & 0x1EF) != 0 { 15 } else { 14 }
+                    one = m.bit(d, mut cx, k)
+                }
+                let i = (at + r.to_u64() * w) & 4095
+                let c = v[i]
+                // Add half when the bit agrees with the sign's direction, else take it away.
+                let t = one.to_i32() ^ ((c >> 31) & 1)
+                v[i] = c + (half ^ (t - 1)) - (t - 1)
+                seen |= 1u32 << (24 + r)
+            }
+            f[p & 4095] = g | seen
+        }
+        y += 4
+        row += q.fw
+    }
+    mq = m
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn clean_row(mut f: [u32; 4096], mut v: [i32; 4096], mut cx: [u32; 32], mut m: Mq, d: [u8], q: BitPlane, p: u64, at: u64, r: u32, val: i32, sure: bool) {
+    let g = f[p & 4095]
+    if !sure {
+        if (g & ((0x10u32 << (3 * r)) | (1u32 << (28 + r)))) != 0 { return }
+        let win = (g >> (3 * r)) & 0x1EF
+        if m.bit(d, mut cx, ZC[(q.zc + win.to_u64()) & 2047].to_u32()) == 0 { return }
+    }
+    let k = SC[sign_index(f, p, r) & 255].to_u32()
+    let s = m.bit(d, mut cx, k >> 1) ^ (k & 1)
+    v[at & 4095] = if s == 1 { 0 - val } else { val }
+    mark(mut f, p, q.fw, r, s, q.causal)
+}
+
+@overflow(wrap)
+priv fn clean_pass(mut f: [u32; 4096], mut v: [i32; 4096], mut cx: [u32; 32], mut mq: Mq, d: [u8], q: BitPlane) {
+    let m = mq
+    let val = 3i32 << q.bp.to_i32()
+    let w = q.w
+    let y: u64 = 0
+    let row = q.fw
+    while y < q.h {
+        let rows = std.num.min(4, q.h - y).to_u32()
+        for x in 0..w {
+            let p = row + 1 + x
+            let g = f[p & 4095]
+            let at = y * w + x
+            if ((g | SPREAD[(g >> 28).to_u64() & 15]) & SELF) == SELF {
+                f[p & 4095] = g & (PI ^ 0xFFFF_FFFF)
+                continue
+            }
+            if rows == 4 && (g & (SIG | PI)) == 0 {
+                // Four quiet rows share one symbol; if it is set, two more say where the first one wakes.
+                if m.bit(d, mut cx, 17) == 0 { continue }
+                let r = m.bit(d, mut cx, 18) << 1
+                r |= m.bit(d, mut cx, 18)
+                clean_row(mut f, mut v, mut cx, mut m, d, q, p, at + r.to_u64() * w, r, val, true)
+                r += 1
+                while r < 4 {
+                    clean_row(mut f, mut v, mut cx, mut m, d, q, p, at + r.to_u64() * w, r, val, false)
+                    r += 1
+                }
+            } else {
+                clean_row(mut f, mut v, mut cx, mut m, d, q, p, at, 0, val, false)
+                if rows > 1 { clean_row(mut f, mut v, mut cx, mut m, d, q, p, at + w, 1, val, false) }
+                if rows > 2 { clean_row(mut f, mut v, mut cx, mut m, d, q, p, at + 2 * w, 2, val, false) }
+                if rows > 3 { clean_row(mut f, mut v, mut cx, mut m, d, q, p, at + 3 * w, 3, val, false) }
+            }
+            f[p & 4095] &= PI ^ 0xFFFF_FFFF
+        }
+        y += 4
+        row += q.fw
+    }
+    mq = m
+}
+
+@inline(never)
+priv fn sig_mq(mut f: [u32; 4096], mut v: [i32; 4096], mut cx: [u32; 32], mut m: Mq, d: [u8], q: BitPlane) { sig_pass(mut f, mut v, mut cx, mut m, d, q, false) }
+
+@inline(never)
+priv fn sig_raw(mut f: [u32; 4096], mut v: [i32; 4096], mut cx: [u32; 32], mut m: Mq, d: [u8], q: BitPlane) { sig_pass(mut f, mut v, mut cx, mut m, d, q, true) }
+
+@inline(never)
+priv fn ref_mq(mut f: [u32; 4096], mut v: [i32; 4096], mut cx: [u32; 32], mut m: Mq, d: [u8], q: BitPlane) { ref_pass(mut f, mut v, mut cx, mut m, d, q, false) }
+
+@inline(never)
+priv fn ref_raw(mut f: [u32; 4096], mut v: [i32; 4096], mut cx: [u32; 32], mut m: Mq, d: [u8], q: BitPlane) { ref_pass(mut f, mut v, mut cx, mut m, d, q, true) }
+
+/// Code-block style bits.
+const BYPASS: u32 = 1
+const RESET: u32 = 2
+const TERMALL: u32 = 4
+const CAUSAL: u32 = 8
+const SEGSYM: u32 = 32
+
+/// Start a block: clear its flags and coefficients.
+fn T1.open(mut t: T1, w: u64, h: u64) {
+    let need = (w + 2) * ((h + 3) / 4 + 2)
+    // The caller limits blocks to 4096 samples, so 3078 flag words is the most this can be.
+    if need > t.flags.len() { return }
+    for i in 0..need { t.flags[i] = 0 }
+    for i in 0..std.num.min(w * h, t.data.len()) { t.data[i] = 0 }
+    t.reset()
+}
+
+/// Run `n` passes, starting at pass number `first`, over the segment now in `buf`.
+fn T1.passes(mut t: T1, w: u64, h: u64, orient: u64, bps: u32, first: u32, n: u32, style: u32) {
+    t.buf.push_byte(0xFF)
+    t.buf.push_byte(0xFF)
+    let d = t.buf.view_of()
+    let q = BitPlane { w, h, fw: w + 2, zc: orient * 512, bp: 0, raw: false, causal: (style & CAUSAL) != 0 }
+    let m = Mq { c: 0, a: 0, d: 0, ct: 0, at: 0 }
+    let begun = false
+    for i in first..first + n {
+        let kind = (i + 2) % 3
+        let down = (i + 2) / 3
+        if down >= bps { return }
+        q.bp = bps - 1 - down
+        let raw = (style & BYPASS) != 0 && down >= 4 && kind != 2
+        if !begun {
+            if !raw { m = Mq.start(d) }
+            begun = true
+        }
+        if kind == 0 {
+            if raw { sig_raw(mut t.flags, mut t.data, mut t.cx, mut m, d, q) } else { sig_mq(mut t.flags, mut t.data, mut t.cx, mut m, d, q) }
+        } else if kind == 1 {
+            if raw { ref_raw(mut t.flags, mut t.data, mut t.cx, mut m, d, q) } else { ref_mq(mut t.flags, mut t.data, mut t.cx, mut m, d, q) }
+        } else {
+            clean_pass(mut t.flags, mut t.data, mut t.cx, mut m, d, q)
+            if (style & SEGSYM) != 0 { for _ in 0..4u64 { let _ = m.bit(d, mut t.cx, 18) } }
+        }
+        if (style & RESET) != 0 { t.reset() }
+    }
+}

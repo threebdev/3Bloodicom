@@ -1,0 +1,530 @@
+namespace bloodicom_wasm
+
+// The door to JavaScript. Every call takes plain buffers that the caller allocates with `blood_alloc`.
+// Nothing is remembered between calls, so a damaged file cannot leave bad state behind. Calls whose
+// result has no known size return the size; the caller passes `out` with room to spare and asks again if it was short.
+
+pub fn code(b: bloodicom.Bad) -> i32 {
+    match b {
+        .NotDicom => -1,
+        .Truncated => -2,
+        .TooDeep => -3,
+        .TooManyElements => -4,
+        .NoPixels => -5,
+        .BadSize => -6,
+        .BadCodec => -7,
+        .UnsupportedCodec => -8,
+        .UnsupportedPixels => -9,
+        .FrameOutOfRange => -10,
+        .BufferTooSmall => -11,
+        .NoSuchTag => -12,
+        .BadValue => -13,
+        .LockedTag => -14,
+        .NotAllowed => -15,
+        .NoSeries => -16,
+        .Letters => -17,
+        // -18 to -20 belong to the JavaScript side.
+        .Hidden => -21,
+    }
+}
+
+const ALL_BAD: [bloodicom.Bad; 17] = [.NotDicom, .Truncated, .TooDeep, .TooManyElements, .NoPixels, .BadSize, .BadCodec, .UnsupportedCodec, .UnsupportedPixels, .FrameOutOfRange, .BufferTooSmall, .NoSuchTag, .BadValue, .LockedTag, .NotAllowed, .NoSeries, .Letters]
+const ALL_FROM: [bloodicom.ScaleFrom; 8] = [.Nothing, .Patient, .Corrected, .Detector, .Estimated, .Film, .Regions, .Unstated]
+
+/// Names and sentences: "name|sentence" for error -1 to -17, or for where a scale comes from, 0 to 7. 8 is a length
+/// outside the calibrated areas.
+@export("dcm_words_for") pub fn dcm_words_for(k: i32, mut out: [u8]) -> i32 {
+    let s = if k == -21 {
+        let b: bloodicom.Bad = .Hidden
+        "${b.name()}|${b.message()}"
+    } else if k < 0 && k >= -17 {
+        let b = ALL_BAD[(0 - k - 1).to_u64()]
+        "${b.name()}|${b.message()}"
+    } else if k >= 0 && k < 8 {
+        let f = ALL_FROM[k.to_u64()]
+        "${f.name()}|${f.note()}"
+    } else { "none|${bloodicom.OUTSIDE}" }
+    deliver(std.bytes.of_str(s), mut out)
+}
+
+/// Length in mm between two points of a frame, NaN when the file gives no scale there.
+@export("dcm_measure") pub fn dcm_measure(d: [u8], frame: u32, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let doc = bloodicom.parse(d) catch { _ => return std.f64.NAN }
+    bloodicom.length_mm(d, doc, doc.groups(), frame.to_u64(), (ax, ay), (bx, by)) ?? std.f64.NAN
+}
+
+priv fn codec_id(c: bloodicom.Codec) -> f64 {
+    match c {
+        .Raw => 0.0,
+        .Rle => 1.0,
+        .Jpeg => 2.0,
+        .JpegLossless => 3.0,
+        .JpegLs => 4.0,
+        .Jpeg2000 => 5.0,
+        .Unknown => 9.0,
+    }
+}
+
+priv fn flag(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+priv fn voi_of(v: [f64]) -> bloodicom.Voi {
+    bloodicom.Voi { center: v[0], width: v[1], kind: v[2].to_u32(), table: v[3].to_u64(), invert: v[4] != 0.0 }
+}
+
+/// Header facts: 0 fine, 1 "deflated: call dcm_inflate and open the result". out[0] 1 when there is a picture,
+/// otherwise out[1] holds the reason.
+@export("dcm_open") pub fn dcm_open(d: [u8], mut out: [f64]) -> i32 {
+    if out.len() < 24 { return -11 }
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    if doc.deflated { return 1 }
+    for i in 0..out.len() { out[i] = 0.0 }
+    out[2] = codec_id(doc.codec)
+    out[3] = flag(doc.truncated)
+    out[4] = doc.pix_at.to_f64()
+    out[5] = flag(doc.big)
+    out[6] = doc.els.len().to_f64()
+    let f = doc.info(d) catch {
+        e => {
+            out[1] = code(e).to_f64()
+            return 0
+        },
+    }
+    out[0] = 1.0
+    out[7] = f.w.to_f64()
+    out[8] = f.h.to_f64()
+    out[9] = f.nc.to_f64()
+    out[10] = doc.held(d, f).to_f64()
+    out[11] = f.store.alloc.to_f64()
+    out[12] = f.store.stored.to_f64()
+    out[13] = flag(f.store.signed)
+    out[14] = flag(doc.dark_up(d, f))
+    out[15] = doc.tables(d).to_f64()
+    out[16] = doc.padding(d, f).0.to_f64()
+    out[17] = doc.overlays(d, f).len().to_f64()
+    out[18] = flag(f.palette)
+    0
+}
+
+/// 1 when the beginning and the last eight bytes of a file are enough to open it, see `bloodicom.enough`.
+@export("dcm_enough") pub fn dcm_enough(d: [u8], tail: [u8], size: f64) -> i32 { if bloodicom.enough(d, tail, size.to_u64()) { 1 } else { 0 } }
+
+/// The header as rows of five numbers: tag, VR, depth, offset, length. Returns the row count.
+@export("dcm_tags") pub fn dcm_tags(d: [u8], mut out: [u32]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let n = std.num.min(doc.els.len(), out.len() / 5)
+    for i in 0..n {
+        let e = doc.els[i]
+        out[5 * i] = e.tag
+        out[5 * i + 1] = e.vr
+        out[5 * i + 2] = e.depth
+        out[5 * i + 3] = e.at.to_u32()
+        out[5 * i + 4] = e.len.to_u32()
+    }
+    n.to_i32()
+}
+
+/// Tag number for a keyword or hex form, -12 if unknown.
+@export("dcm_tag_of") pub fn dcm_tag_of(name: [u8]) -> f64 {
+    if bloodicom.tag_of(name) is .Some(t) { return t.to_f64() }
+    -12.0
+}
+
+/// Keyword of a tag into `out`; returns its length. The VR goes to out[62..64].
+@export("dcm_keyword") pub fn dcm_keyword(tag: u32, mut out: [u8]) -> i32 {
+    if out.len() < 64 { return -11 }
+    let k = bloodicom.keyword_of(tag)
+    let v = bloodicom.vr_of(tag)
+    out[62] = (v >> 8).to_u8()
+    out[63] = (v & 255).to_u8()
+    let n = std.num.min(k.len(), 62)
+    for i in 0..n { out[i] = k[i] }
+    n.to_i32()
+}
+
+/// How values of a VR are handed over, see `bloodicom.Form`.
+@export("dcm_form") pub fn dcm_form(vr: u32) -> i32 {
+    match bloodicom.form_of(vr) {
+        .Whole => 0,
+        .Words => 1,
+        .Numbers => 2,
+        .Tags => 3,
+        .Bytes => 4,
+        .Items => 5,
+    }
+}
+
+/// A text value as runs, each: script (0 UTF-8, 1 Shift JIS, 2 EUC-JP, 3 EUC-KR, 4 GBK, 5 GB18030), length u32, bytes.
+@export("dcm_words") pub fn dcm_words(b: [u8], vr: u32, sets: [u8], mut out: [u8]) -> i32 {
+    let o = std.bytes.Bytes.new()
+    for r in bloodicom.words(b, vr, sets) {
+        o.push_byte(match r.script {
+            .ShiftJis => 1,
+            .Japanese => 2,
+            .Korean => 3,
+            .Chinese => 4,
+            .ChineseWide => 5,
+            _ => 0,
+        })
+        o.push_u32_le(r.body.len().to_u32())
+        o.push_bytes(r.body)
+    }
+    deliver(o.into_vec(), mut out)
+}
+
+/// Numbers of a value. Returns how many; an empty place is infinity, what is no number NaN.
+@export("dcm_numbers") pub fn dcm_numbers(b: [u8], vr: u32, big: u32, mut out: [f64]) -> i32 {
+    let v = bloodicom.numbers(b, vr, big != 0)
+    if out.len() >= v.len() { for i in 0..v.len() { out[i] = v[i] } }
+    v.len().to_i32()
+}
+
+/// Rebuild a deflated file as a plain one. With an empty `out` it only returns the size needed.
+@export("dcm_inflate") pub fn dcm_inflate(d: [u8], mut out: [u8]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let full = bloodicom.inflated(d, doc) catch { e => return code(e) }
+    // Rename the copy as plain (explicit little endian), so that opening it does not inflate again.
+    let at = doc.syntax.at
+    if doc.syntax.len >= 22 { for i in at + 19..at + 22 { full[i] = 0 } }
+    if out.len() >= full.len() { for i in 0..full.len() { out[i] = full[i] } }
+    full.len().to_i32()
+}
+
+/// Decode a frame into `px` (width * height * samples values).
+@export("dcm_decode") pub fn dcm_decode(d: [u8], frame: u32, mut px: [u16]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    bloodicom.decode(d, doc, frame.to_u64(), mut px) catch { e => return code(e) }
+    0
+}
+
+/// Share a JPEG 2000 frame between workers, see `bloodicom.Mode`. `sizes` holds two numbers per run: first the i16
+/// values of every run's result, then the bytes of every run's orders. With an empty `orders` only `sizes` is filled.
+@export("dcm_orders") pub fn dcm_orders(d: [u8], frame: u32, mut sizes: [u32], mut orders: [u8]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let a = [0i16; 1]
+    let b = [0u16; 1]
+    let job = bloodicom.Job { mode: .Order, n: sizes.len() / 2 }
+    if orders.len() == 0 {
+        for i in 0..sizes.len() { sizes[i] = 0 }
+        job.mode = .Size
+    }
+    bloodicom.shared(d, doc, frame.to_u64(), job, mut sizes, mut orders, mut a, mut b) catch { e => return code(e) }
+    0
+}
+
+/// One run of orders to its piece of the pile. Needs nothing but the orders.
+@export("dcm_work") pub fn dcm_work(orders: [u8], mut pile: [i16]) -> i32 {
+    bloodicom.work(orders, mut pile) catch { e => return code(e) }
+    0
+}
+
+/// All runs' results, one after another, to the finished picture.
+@export("dcm_join") pub fn dcm_join(d: [u8], frame: u32, mut pile: [i16], mut px: [u16]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let a = [0u32; 1]
+    let b = [0u8; 1]
+    bloodicom.shared(d, doc, frame.to_u64(), bloodicom.Job { mode: .Join }, mut a, mut b, mut pile, mut px) catch { e => return code(e) }
+    0
+}
+
+/// Per-frame facts, `bloodicom.ROW` numbers a frame: slope, intercept, row mm, column mm, scale source, placed,
+/// position 3, right 3, down 3, thickness, window centre, width, kind, how many windows, instance number, width, height,
+/// dark up or not, then what sorting needs, see `bloodicom.slices_of`.
+@export("dcm_frames") pub fn dcm_frames(d: [u8], first: u32, mut out: [f64]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let f = doc.info(d) catch { e => return code(e) }
+    let g = doc.groups()
+    let n = std.num.min(out.len() / bloodicom.ROW, f.frames - std.num.min(first.to_u64(), f.frames))
+    for i in 0..n {
+        let k = first.to_u64() + i
+        let o = bloodicom.ROW * i
+        let r = doc.rescale(d, g, k)
+        out[o] = r.0
+        out[o + 1] = r.1
+        let q = bloodicom.slice_of(d, doc, g, k, f)
+        out[o + 2] = q.row
+        out[o + 3] = q.col
+        out[o + 4] = doc.scale(d, g, k).from.id().to_f64()
+        out[o + 5] = flag(q.placed)
+        for j in 0..3u64 {
+            out[o + 6 + j] = q.plane.at[j]
+            out[o + 9 + j] = q.plane.right[j]
+            out[o + 12 + j] = q.plane.down[j]
+        }
+        out[o + 15] = q.plane.thick
+        let w = doc.windows(d, g, k)
+        if w.len() > 0 {
+            out[o + 16] = w[0].center
+            out[o + 17] = w[0].width
+            out[o + 18] = w[0].kind.to_f64()
+        }
+        out[o + 19] = w.len().to_f64()
+        out[o + 20] = q.number
+        out[o + 21] = f.w.to_f64()
+        out[o + 22] = f.h.to_f64()
+        out[o + 23] = flag(doc.dark_up(d, f))
+        out[o + 24] = q.home
+        out[o + 25] = q.uid
+        out[o + 26] = q.time
+        for j in 0..q.marks.len() { out[o + 27 + j] = q.marks[j] }
+        out[o + 40] = q.refer
+        out[o + 41] = flag(q.hu)
+    }
+    n.to_i32()
+}
+
+/// All windows of a frame as centre, width, kind, and which of the listed ones it is. Returns how many.
+@export("dcm_windows") pub fn dcm_windows(d: [u8], frame: u32, mut out: [f64]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let w = doc.windows(d, doc.groups(), frame.to_u64())
+    let n = std.num.min(w.len(), out.len() / 4)
+    for i in 0..n {
+        out[4 * i] = w[i].center
+        out[4 * i + 1] = w[i].width
+        out[4 * i + 2] = w[i].kind.to_f64()
+        out[4 * i + 3] = w[i].nth.to_f64()
+    }
+    n.to_i32()
+}
+
+/// Calibrated ultrasound regions: x0, y0, x1, y1, mm per column, mm per row. Returns how many.
+@export("dcm_regions") pub fn dcm_regions(d: [u8], mut out: [f64]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let r = doc.regions(d)
+    let n = std.num.min(r.len(), out.len() / 6)
+    for i in 0..n {
+        out[6 * i] = r[i].x0
+        out[6 * i + 1] = r[i].y0
+        out[6 * i + 2] = r[i].x1
+        out[6 * i + 3] = r[i].y1
+        out[6 * i + 4] = r[i].col
+        out[6 * i + 5] = r[i].row
+    }
+    n.to_i32()
+}
+
+priv fn put_looks(l: bloodicom.Looks, mut out: [f64]) {
+    let k: u64 = 0
+    for v in [l.auto, l.full, l.first] {
+        out[k] = v.center
+        out[k + 1] = v.width
+        out[k + 2] = v.kind.to_f64()
+        k += 3
+    }
+    out[9] = l.first.table.to_f64()
+}
+
+/// Windows made from decoded pixels: centre, width, kind of the 1st to 99th percentile, then of everything, then the brightness to start with
+/// and its table.
+@export("dcm_auto") pub fn dcm_auto(d: [u8], frame: u32, px: [u16], mut out: [f64]) -> i32 {
+    if out.len() < 10 { return -11 }
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let f = doc.info(d) catch { e => return code(e) }
+    if f.nc != 1 { return -9 }
+    let g = doc.groups()
+    put_looks(doc.looks(d, g, frame.to_u64(), f, px), mut out)
+    0
+}
+
+/// Turn biased stored values into real ones (rescale or modality table), in place.
+@export("dcm_values") pub fn dcm_values(d: [u8], frame: u32, mut v: [f64]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let f = doc.info(d) catch { e => return code(e) }
+    let g = doc.groups()
+    for i in 0..v.len() {
+        let s = if f.store.signed { v[i] - 32768.0 } else { v[i] }
+        v[i] = doc.modality(d, g, frame.to_u64(), f.store.signed, s)
+    }
+    0
+}
+
+// ---- Things that stay: a picture, a block of slices, the viewer. The caller keeps the handle and gives each of them
+// an engine copy of its own, so that dropping that copy frees all of its memory. ----
+
+/// A decoded frame ready to be drawn. `px` may be empty, then it is decoded here. `out`: windows made from the pixels,
+/// centre, width, shape of most values, then of all of them.
+@export("dcm_painter") pub fn dcm_painter(d: [u8], frame: u32, px: [u16], mut out: [f64], mut handle: [u64]) -> i32 {
+    if out.len() < 10 || handle.len() < 1 { return -11 }
+    let p = bloodicom.Painter.new(d, frame.to_u64(), std.slice.to_vec(px)) catch { e => return code(e) }
+    put_looks(bloodicom.Looks { auto: p.auto, full: p.full, first: p.first }, mut out)
+    handle[0] = std.hot.box_new<bloodicom.Painter>(move p)
+    0
+}
+
+/// `n`: matrix 6, centre, width, shape, table, invert, overlays.
+@export("dcm_paint") pub fn dcm_paint(h: u64, n: [f64], cw: u32, ch: u32, mut out: [u32]) -> i32 {
+    if n.len() < 12 { return -11 }
+    let .Some(p) = std.hot.try_box_take<bloodicom.Painter>(h) else { return -11 }
+    defer { std.hot.box_put<bloodicom.Painter>(h, move p) }
+    p.draw(n[0..6], cw.to_u64(), ch.to_u64(), voi_of(n[6..11]), n[11] != 0.0, mut out) catch { e => return code(e) }
+    0
+}
+
+/// Stored and real value under a picture point. 0 outside.
+@export("dcm_paint_value") pub fn dcm_paint_value(h: u64, x: f64, y: f64, mut out: [f64]) -> i32 {
+    if out.len() < 2 { return -11 }
+    std.hot.with_box<bloodicom.Painter, i32>(h) { p =>
+        if p.value(x, y) is .Some(v) {
+            out[0] = v.0
+            out[1] = v.1
+            1
+        } else { 0 }
+    }
+}
+
+priv fn deliver(v: Vec<u8>, mut out: [u8]) -> i32 {
+    if out.len() >= v.len() { for i in 0..v.len() { out[i] = v[i] } }
+    v.len().to_i32()
+}
+
+/// A finished picture. `opt`: centre, width, kind, table, invert, turn, flip, overlays, form (0 PNG, 1 JPEG,
+/// 2 PNG 16-bit), quality. A table below 0 asks for the brightness to start with. `px` is the decoded frame. Returns the size; fills `out` if it is large enough.
+@export("dcm_export") pub fn dcm_export(d: [u8], frame: u32, px: [u16], opt: [f64], mut out: [u8]) -> i32 {
+    if opt.len() < 10 { return -11 }
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let g = doc.groups()
+    let k = frame.to_u64()
+    let turn = opt[5].to_u64() & 3
+    let mm = bloodicom.size_out(doc.scale(d, g, k), turn)
+    let voi = bloodicom.Voi {}
+    if opt[3] >= 0.0 {
+        voi = voi_of(opt)
+    } else {
+        let f = doc.info(d) catch { e => return code(e) }
+        if f.nc == 1 { voi = doc.looks(d, g, k, f, px).first }
+        voi.invert = opt[4] != 0.0
+    }
+    let look = bloodicom.Look { voi, turn, flip: opt[6] != 0.0, overlays: opt[7] != 0.0 }
+    if opt[8] == 2.0 {
+        let f = doc.info(d) catch { e => return code(e) }
+        let v = bloodicom.gray_16(d, doc, g, k, px, look) catch { e => return code(e) }
+        let side = (turn & 1) == 1
+        let b = std.bytes.Bytes.with_capacity(v.len() * 2)
+        for x in v { b.push_u16_be(x) }
+        return deliver(bloodicom.png(b.view_of(), if side { f.h } else { f.w }, if side { f.w } else { f.h }, 1, 16, mm) catch { e => return code(e) }, mut out)
+    }
+    let p = bloodicom.picture(d, doc, g, k, px, look) catch { e => return code(e) }
+    if opt[8] == 1.0 { return deliver(bloodicom.jpeg_out(p, opt[9].to_u64(), mm) catch { e => return code(e) }, mut out) }
+    if opt[8] == 3.0 { return deliver(p.data, mut out) }
+    deliver(bloodicom.png(p.data, p.w, p.h, p.nc, 8, mm) catch { e => return code(e) }, mut out)
+}
+
+/// Changes packed as: tag u32, kind u32 (0 text, 1 raw bytes, 2 remove), length u32, bytes.
+priv fn unpack(e: [u8]) -> Vec<bloodicom.Edit> fails { bloodicom.Bad } {
+    let out: Vec<bloodicom.Edit> = []
+    let at: u64 = 0
+    while at + 12 <= e.len() {
+        let kind = bloodicom.u32_at(e, at + 4, false)
+        let n = bloodicom.u32_at(e, at + 8, false).to_u64()
+        if at + 12 + n > e.len() { fail bloodicom.Bad.BadValue }
+        out.push(bloodicom.Edit { tag: bloodicom.u32_at(e, at, false), value: std.slice.to_vec(e[at + 12..at + 12 + n]), raw: kind == 1, drop: kind == 2 })
+        at += 12 + n
+    }
+    out
+}
+
+/// Write the file with changes. Returns the size; fills `out` if it is large enough.
+@export("dcm_edit") pub fn dcm_edit(d: [u8], edits: [u8], mut out: [u8]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let list = unpack(edits) catch { e => return code(e) }
+    deliver(bloodicom.rewrite(d, doc, list, .None) catch { e => return code(e) }, mut out)
+}
+
+/// Write the file without the patient. `keep` lists tags to leave; `shift` moves dates (0 removes them).
+/// facts[0]: does the file say names are burned into the picture (0 no, 1 yes, 2 not said).
+@export("dcm_deidentify") pub fn dcm_deidentify(d: [u8], edits: [u8], key: [u8], keep: [u32], shift: f64, mut facts: [f64], mut out: [u8]) -> i32 {
+    let doc = bloodicom.parse(d) catch { e => return code(e) }
+    let list = unpack(edits) catch { e => return code(e) }
+    let how = bloodicom.Deid { key: std.slice.to_vec(key), keep: std.slice.to_vec(keep), shift: if shift == 0.0 { .None } else { .Some(shift.to_i64()) } }
+    let c = bloodicom.deidentify(d, doc, list, how) catch { e => return code(e) }
+    if facts.len() > 0 {
+        facts[0] = match c.burned {
+            .No => 0.0,
+            .Yes => 1.0,
+            .NotSaid => 2.0,
+        }
+    }
+    deliver(c.bytes, mut out)
+}
+
+// ---- Volumes. `rows` holds what dcm_frames gives. ----
+
+/// Sort frames into stacks: out[3i] stack, out[3i + 1] place, out[3i + 2] 1 when the stack may mix pictures, 2 when it is a loop, 3 for both.
+@export("dcm_arrange") pub fn dcm_arrange(rows: [f64], mut out: [u32]) -> i32 {
+    let s = bloodicom.slices_of(rows)
+    if out.len() < 3 * s.len() { return -11 }
+    let seats = bloodicom.arrange(s)
+    for i in 0..seats.len() {
+        out[3 * i] = seats[i].stack.to_u32()
+        out[3 * i + 1] = seats[i].place.to_u32()
+        out[3 * i + 2] = (if seats[i].unsure { 1u32 } else { 0 }) + (if seats[i].cine { 2u32 } else { 0 })
+    }
+    s.len().to_i32()
+}
+
+/// A block for one sorted stack. `extra` holds, for each slice, bits stored and signed (1 or 0). `out`: usual step, widest
+/// step, normal 3, size 3, middle 3.
+@export("dcm_block") pub fn dcm_block(rows: [f64], extra: [f64], mut out: [f64], mut handle: [u64]) -> i32 {
+    if out.len() < 11 || handle.len() < 1 || extra.len() / 2 < rows.len() / bloodicom.ROW { return -11 }
+    let s = bloodicom.slices_of(rows)
+    let all: Vec<bloodicom.Layer> = []
+    for i in 0..s.len() { all.push(bloodicom.Layer { slice: s[i], slope: rows[bloodicom.ROW * i], intercept: rows[bloodicom.ROW * i + 1], dark_up: rows[bloodicom.ROW * i + 23] != 0.0, bits: std.num.min(extra[2 * i], 16.0).to_u64(), signed: extra[2 * i + 1] != 0.0 }) }
+    let b = bloodicom.Block.new(all) catch { e => return code(e) }
+    out[0] = b.grid.step
+    out[1] = b.grid.widest
+    let z = b.grid.size()
+    let c = b.grid.center()
+    for k in 0..3u64 {
+        out[2 + k] = b.grid.normal[k]
+        out[5 + k] = z[k]
+        out[8 + k] = c[k]
+    }
+    handle[0] = std.hot.box_new<bloodicom.Block>(move b)
+    0
+}
+
+/// Decode a frame straight into slice `i`.
+@export("dcm_block_add") pub fn dcm_block_add(h: u64, i: u32, d: [u8], frame: u32) -> i32 {
+    std.hot.with_box_mut<bloodicom.Block, i32>(h) { mut b =>
+        b.add(i.to_u64(), d, frame.to_u64()) catch { e => return code(e) }
+        0
+    }
+}
+
+/// Decode `count` slices from `i` on that are neighbouring frames of one file, so that its header is read once. `by` is 1, or
+/// -1 when the frames run the other way.
+@export("dcm_block_run") pub fn dcm_block_run(h: u64, i: u32, d: [u8], frame: u32, count: u32, by: i32) -> i32 {
+    std.hot.with_box_mut<bloodicom.Block, i32>(h) { mut b =>
+        b.add_run(i.to_u64(), d, frame.to_u64(), count.to_u64(), by < 0) catch { e => return code(e) }
+        0
+    }
+}
+
+/// `n`: middle 3, right 3, down 3, mm per pixel, slab mm, mode, then centre, width, shape, table, invert, and the colour outside if it is not black.
+@export("dcm_block_cut") pub fn dcm_block_cut(h: u64, n: [f64], cw: u32, ch: u32, mut out: [u32]) -> i32 {
+    if n.len() < 17 { return -11 }
+    let v = bloodicom.View { at: [n[0], n[1], n[2]], right: [n[3], n[4], n[5]], down: [n[6], n[7], n[8]], mm: n[9], slab: n[10], mode: n[11].to_u32(), back: if n.len() > 17 { n[17].to_u32() } else { 0xFF00_0000 } }
+    let .Some(b) = std.hot.try_box_take<bloodicom.Block>(h) else { return -11 }
+    defer { std.hot.box_put<bloodicom.Block>(h, move b) }
+    b.cut(v, cw.to_u64(), ch.to_u64(), voi_of(n[12..17]), mut out) catch { e => return code(e) }
+    0
+}
+
+/// Real value at a patient point; NaN outside.
+@export("dcm_block_value") pub fn dcm_block_value(h: u64, x: f64, y: f64, z: f64) -> f64 {
+    std.hot.with_box<bloodicom.Block, f64>(h) { b => b.value([x, y, z]) ?? std.f64.NAN }
+}
+
+/// Tags the viewer wants to read: 0 for a series, 1 for a picture. Names with commas between them.
+@export("dcm_view_tags") pub fn dcm_view_tags(which: u32, mut out: [u8]) -> i32 {
+    deliver(std.bytes.of_str(if which == 0 { bloodicom_view.SERIES_TAGS } else if which == 1 { bloodicom_view.PICTURE_TAGS } else if which == 2 { bloodicom_view.SHARED_TAGS } else { bloodicom_view.FILM_TAGS }), mut out)
+}
+
+/// When a film was taken, see `bloodicom.Doc.moment`.
+@export("dcm_moment") pub fn dcm_moment(d: [u8]) -> f64 { (bloodicom.parse(d) catch { _ => return 0.0 }).moment(d) }
+
+/// What the header says about a frame, as the viewer wants it, see `bloodicom_view.facts`. Returns how many numbers.
+@export("dcm_facts") pub fn dcm_facts(d: [u8], frame: u32, mut out: [f64]) -> i32 {
+    let v = bloodicom_view.facts(d, frame.to_u64()) catch { e => return code(e) }
+    if out.len() >= v.len() { for i in 0..v.len() { out[i] = v[i] } }
+    v.len().to_i32()
+}

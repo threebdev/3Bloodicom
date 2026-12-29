@@ -1,0 +1,283 @@
+namespace bloodicom
+
+// Taking the patient out of the pixel data itself, without touching the picture: text in the comments and spare corners of
+// compressed streams, marks that old scanners hide in the unused bits of a pixel, bytes beyond the last frame. Every length
+// stays the same, so nothing has to move. Text that is drawn into the picture is out of reach here.
+
+/// `out` is a whole plain file. Refuses what it cannot read, because then it cannot say what is in there.
+fn clean_pixels(move out: Vec<u8>) -> Vec<u8> fails { Bad } {
+    let doc = parse(out)?
+    if !doc.encapsulated {
+        clean_raw(mut out, doc)?
+        return out
+    }
+    let frames = std.num.clamp(doc.ds(out, 0x0028_0008, 0, 1.0), 1.0, 1_000_000.0).to_u64()
+    let count = doc.frags.len()
+    if count < 2 { return out }
+    let starts = doc.starts(out, frames)
+    if starts.len() == 0 { fail if doc.codec is .Unknown { Bad.UnsupportedCodec } else { Bad.BadCodec } }
+    for n in 0..starts.len() {
+        let a = starts[n]
+        let b = if n + 1 < starts.len() { starts[n + 1] } else { count }
+        let join: Vec<u8> = []
+        for i in a..b { join.append_cloned(std.slice.to_vec(out[doc.frags[i].at..doc.frags[i].at + doc.frags[i].len])) }
+        clean_stream(mut join, doc, out)?
+        let at: u64 = 0
+        for i in a..b {
+            let e = doc.frags[i]
+            for k in 0..e.len { out[e.at + k] = join[at + k] }
+            at += e.len
+        }
+    }
+    if spare_bits(out, doc)? { fail .Hidden }
+    // The offset table is only numbers. One that does not fit the frames is left out, which is always allowed.
+    let t = doc.frags[0]
+    if t.len == 0 { return out }
+    let fits = t.len == 4 * frames && starts.len() == frames
+    if fits { for n in 0..frames { if doc.frags[1].at + u32_at(out, t.at + 4 * n, false).to_u64() != doc.frags[starts[n]].at { fits = false } } }
+    if fits { return out }
+    let short = std.bytes.Bytes.with_capacity(out.len())
+    short.push_bytes(out[0..t.at - 4])
+    short.push_u32_le(0)
+    short.push_bytes(out[t.at + t.len..])
+    short.into_vec()
+}
+
+/// Spare bits of uncompressed pixels, and what follows the last frame.
+priv fn clean_raw(mut out: Vec<u8>, doc: Doc) fails { Bad } {
+    let alloc = doc.us(out, 0x0028_0100, 16).to_u64()
+    let stored = doc.us(out, 0x0028_0101, alloc.to_u32()).to_u64()
+    let h = doc.us(out, 0x0028_0010, 0).to_u64()
+    let w = doc.us(out, 0x0028_0011, 0).to_u64()
+    let nc = std.num.max(doc.us(out, 0x0028_0002, 1), 1).to_u64()
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || nc > 4 || stored > alloc || stored == 0 { fail .BadSize }
+    let frames = std.num.clamp(doc.ds(out, 0x0028_0008, 0, 1.0), 1.0, 1_000_000.0).to_u64()
+    let half = if doc.find(0x0028_0004) is .Some(e) { text_of(out, e).eq(b"YBR_FULL_422") } else { false }
+    let bits = w * h * (if half { 2 } else { nc }) * alloc * frames
+    let used = std.num.min((bits + 7) / 8, doc.pix_len)
+    let end = doc.pix_at + doc.pix_len
+    if doc.pix_big && alloc == 8 && (used & 1) == 1 { used = std.num.min(used + 1, doc.pix_len) }
+    for i in doc.pix_at + used..end { out[i] = 0 }
+    if stored == alloc || alloc == 1 { return }
+    if alloc != 8 && alloc != 16 { fail .UnsupportedPixels }
+    let high = doc.us(out, 0x0028_0102, stored.to_u32() - 1).to_u64()
+    if high + 1 < stored || high >= alloc { fail .UnsupportedPixels }
+    let low = high + 1 - stored
+    let mask = ((1u32 << (high + 1).to_u32()) - 1) & (0xFFFF_FFFFu32 << low.to_u32())
+    let signed = doc.us(out, 0x0028_0103, 0) == 1
+    let sign = 1u32 << high.to_u32()
+    // Negative values keep the bits above them set, as most writers do.
+    let up = 0xFFFF_FFFFu32 << (high + 1).to_u32()
+    let at = doc.pix_at
+    if alloc == 8 {
+        while at < doc.pix_at + used {
+            let x = out[at].to_u32()
+            out[at] = (((x & mask) | (if signed && (x & sign) != 0 { up } else { 0 })) & 255).to_u8()
+            at += 1
+        }
+        return
+    }
+    while at + 2 <= doc.pix_at + used {
+        let x = u16_at(out, at, doc.pix_big)
+        let y = ((x & mask) | (if signed && (x & sign) != 0 { up } else { 0 })) & 0xFFFF
+        if y != x {
+            let a = (y & 255).to_u8()
+            let b = (y >> 8).to_u8()
+            out[at] = if doc.pix_big { b } else { a }
+            out[at + 1] = if doc.pix_big { a } else { b }
+        }
+        at += 2
+    }
+}
+
+/// Do compressed pixels carry anything in their spare bits? They cannot be cleared without packing the picture anew.
+priv fn spare_bits(d: [u8], doc: Doc) -> bool fails { Bad } {
+    let alloc = doc.us(d, 0x0028_0100, 16).to_u64()
+    let stored = doc.us(d, 0x0028_0101, alloc.to_u32()).to_u64()
+    if stored >= alloc || doc.us(d, 0x0028_0002, 1) != 1 { return false }
+    let f = doc.info(d)?
+    f.palette = false
+    f.nc = 1
+    let mask = ((1u32 << (f.store.high + 1).to_u32()) - 1) & (0xFFFF_FFFFu32 << (f.store.high + 1 - f.store.stored).to_u32())
+    let rest = 0xFFFFu32 & (mask ^ 0xFFFF_FFFF)
+    let sign = 1u32 << f.store.high.to_u32()
+    let up = 0xFFFFu32 & (0xFFFF_FFFFu32 << (f.store.high + 1).to_u32())
+    let store = Store { alloc: f.store.alloc, stored: 16, high: 15, signed: false }
+    f.store = store
+    let signed = doc.us(d, 0x0028_0103, 0) == 1
+    let px = Vec.filled<u16>(f.w * f.h, 0)
+    for n in 0..doc.held(d, f) {
+        samples(d, doc, f, n, mut px)?
+        for v in px {
+            let x = v.to_u32() & rest
+            if x != 0 && !(signed && (v.to_u32() & sign) != 0 && x == (up & rest)) { return true }
+        }
+    }
+    false
+}
+
+priv fn zero(mut s: [u8], from: u64, to: u64) { for i in from..std.num.min(to, s.len()) { s[i] = 0 } }
+
+/// One compressed frame.
+priv fn clean_stream(mut s: Vec<u8>, doc: Doc, d: [u8]) fails { Bad } {
+    let n = s.len()
+    if doc.codec is .Raw {
+        let f = doc.info(d)?
+        zero(mut s, (f.w * f.h * f.src * f.store.alloc + 7) / 8, n)
+        return
+    }
+    if doc.codec is .Rle {
+        let f = doc.info(d)?
+        clean_rle(mut s, f.w * f.h)?
+        return
+    }
+    if n < 4 { fail .BadCodec }
+    if s[0] == 0xFF && s[1] == 0xD8 {
+        clean_jpeg(mut s)?
+    } else if s[0] == 0xFF && s[1] == 0x4F {
+        clean_j2k(mut s, 0, n)?
+    } else if n >= 12 && u32_at(s, 0, true) == 12 && u32_at(s, 4, true) == 0x6A50_2020 {
+        // A JPEG 2000 file with its boxes: only those that describe the picture stay.
+        let at: u64 = 0
+        while at + 8 <= n {
+            let size = u32_at(s, at, true).to_u64()
+            let kind = u32_at(s, at + 4, true)
+            let from = at + 8
+            if size == 1 {
+                if at + 16 > n || u32_at(s, at + 8, true) != 0 { fail .BadCodec }
+                size = u32_at(s, at + 12, true).to_u64()
+                from = at + 16
+            }
+            let end = if size == 0 { n } else { at + size }
+            if end > n || end < from { fail .BadCodec }
+            if kind == 0x6A70_3263 { clean_j2k(mut s, from, end)? } else if kind != 0x6A50_2020 && kind != 0x6674_7970 && kind != 0x6A70_3268 { zero(mut s, from, end) }
+            at = end
+        }
+        zero(mut s, at, n)
+    } else {
+        fail if doc.codec is .Unknown { Bad.UnsupportedCodec } else { Bad.BadCodec }
+    }
+}
+
+/// JPEG, JPEG Lossless and JPEG-LS: comments, application data and everything after the end marker.
+priv fn clean_jpeg(mut s: Vec<u8>) fails { Bad } {
+    let n = s.len()
+    let at: u64 = 2
+    // JPEG-LS puts one bit after a 0xFF, not a whole zero byte, so there anything below 0x80 is still picture.
+    let still: u8 = 1
+    while at + 1 < n {
+        if s[at] != 0xFF { fail .BadCodec }
+        let m = s[at + 1]
+        if m == 0xFF {
+            at += 1
+            continue
+        }
+        if m == 0xD9 {
+            zero(mut s, at + 2, n)
+            return
+        }
+        if m == 1 || (m >= 0xD0 && m <= 0xD8) {
+            at += 2
+            continue
+        }
+        if m == 0xF7 { still = 0x80 }
+        let len = u16_at(s, at + 2, true).to_u64()
+        let end = at + 2 + len
+        if len < 2 || end > n { fail .BadCodec }
+        let body = at + 4
+        let from = end
+        if m == 0xE0 {
+            // The thumbnail and anything behind it go; its size is set to nothing.
+            from = if len >= 16 && s[body..body + 5].eq(b"JFIF\0") { body + 12 } else { body }
+        } else if m == 0xEE {
+            from = if len >= 14 && s[body..body + 5].eq(b"Adobe") { body + 12 } else { body }
+        } else if m == 0xE8 {
+            // How some JPEG-LS writers say that colours were mixed.
+            from = if len >= 7 && s[body..body + 4].eq(b"mrfx") { body + 5 } else { body }
+        } else if (m >= 0xE1 && m <= 0xEF) || m == 0xFE || (m >= 0xF0 && m <= 0xFD && m != 0xF7 && m != 0xF8) || (m >= 2 && m <= 0xBF) {
+            from = body
+        }
+        zero(mut s, from, end)
+        at = end
+        if m == 0xDA {
+            // Picture data runs to the next marker that is no restart.
+            while at + 1 < n && !(s[at] == 0xFF && s[at + 1] >= still && !(s[at + 1] >= 0xD0 && s[at + 1] <= 0xD7)) { at += 1 }
+        }
+    }
+}
+
+/// A JPEG 2000 codestream in [from, to).
+priv fn clean_j2k(mut s: Vec<u8>, from: u64, to: u64) fails { Bad } {
+    if from + 4 > to || s[from] != 0xFF || s[from + 1] != 0x4F { fail .BadCodec }
+    let at = from + 2
+    let part: u64 = 0
+    while at + 2 <= to {
+        if s[at] != 0xFF { fail .BadCodec }
+        let m = s[at + 1]
+        if m == 0xD9 {
+            zero(mut s, at + 2, to)
+            return
+        }
+        if m == 0x93 {
+            // Picture data to the end of this tile part.
+            if part == 0 { fail .BadCodec }
+            at = part
+            part = 0
+            continue
+        }
+        let len = u16_at(s, at + 2, true).to_u64()
+        let end = at + 2 + len
+        if len < 2 || end > to { fail .BadCodec }
+        if m == 0x90 {
+            if len != 10 { fail .BadCodec }
+            let size = u32_at(s, at + 6, true).to_u64()
+            // 0: up to the end marker, which is the last thing in the stream.
+            if size == 0 {
+                let e = to
+                while e > end && !(s[e - 2] == 0xFF && s[e - 1] == 0xD9) { e -= 1 }
+                part = if e > end { e - 2 } else { to }
+            } else {
+                if size < 14 || at + size > to { fail .BadCodec }
+                part = at + size
+            }
+        } else if m == 0x64 {
+            zero(mut s, at + 6, end)
+        } else if !(m >= 0x50 && m <= 0x63) {
+            zero(mut s, at + 4, end)
+        }
+        at = end
+    }
+}
+
+/// Run-length data: unused places of its header, and what follows the last pixel of each plane.
+priv fn clean_rle(mut s: Vec<u8>, size: u64) fails { Bad } {
+    let n = s.len()
+    if n < 64 { fail .BadCodec }
+    let segs = u32_at(s, 0, false).to_u64()
+    if segs == 0 || segs > 15 { fail .BadCodec }
+    zero(mut s, 4 + 4 * segs, 64)
+    let last: u64 = 64
+    for k in 0..segs {
+        let at = u32_at(s, 4 + 4 * k, false).to_u64()
+        let to = if k + 1 < segs { u32_at(s, 8 + 4 * k, false).to_u64() } else { n }
+        if at < last || to > n || at > to { fail .BadCodec }
+        if k == 0 { zero(mut s, 64, at) }
+        let x: u64 = 0
+        while x < size {
+            if at >= to { fail .Truncated }
+            let c = s[at].to_u64()
+            at += 1
+            if c == 128 { continue }
+            if c < 128 {
+                at += c + 1
+                x += c + 1
+            } else {
+                at += 1
+                x += 257 - c
+            }
+            if at > to { fail .Truncated }
+        }
+        zero(mut s, at, to)
+        last = to
+    }
+}

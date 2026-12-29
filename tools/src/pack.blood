@@ -1,0 +1,91 @@
+namespace bloodicom_tools
+
+// Puts the JavaScript package together: a few files joined into one each, with the engine packed inside as text.
+
+const PUBLIC: str = "load, open, openSync, tagNumber, keyword, DataSet, DicomFile, DicomError, Painter, Volume, stacks, engineModule"
+const NOTICE: str = "/*! 3Bloodicom, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly), tag names from pydicom (MIT) and rules from dicom-anonymizer (BSD-3-Clause, Kitware Europe). The notices are in the file NOTICE. */\n"
+const UNPACK: str = "const unpack = async t => new Uint8Array(await new Response(new Blob([Uint8Array.from(atob(t), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());\n"
+
+/// A module's lines without its imports and exports, so that several can stand in one file.
+fn inner(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    for full in s.split("\n") {
+        let line = full.clone()
+        if line.starts_with("import ") || line.starts_with("export {") { continue }
+        for word in ["const ", "let ", "class ", "function ", "async "] {
+            if line.starts_with("export $word") { line = line["export ".len()..line.len()].clone() }
+        }
+        o.push_str(line)
+        o.push_str("\n")
+    }
+    let t = o.to_str() catch { _ => "" }
+    t[0..std.num.max(t.len(), 1) - 1].clone()
+}
+
+/// Text as a JavaScript string that may also stand inside a <script> element.
+fn quoted(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len() + s.len() / 8)
+    let b = std.bytes.of_str(s)
+    o.push_byte('"')
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == '"' || c == '\\' {
+            o.push_byte('\\')
+            o.push_byte(c)
+        } else if c == 10 {
+            o.push_str("\\n")
+        } else if c == 9 {
+            o.push_str("\\t")
+        } else if c == '/' && i > 0 && b[i - 1] == '<' {
+            o.push_str("\\/")
+        } else { o.push_byte(c) }
+    }
+    o.push_byte('"')
+    o.to_str() catch { _ => "" }
+}
+
+/// Lines joined without the white space at their starts: enough for markup and styles.
+fn tight(s: str) -> str {
+    let o = ""
+    for line in s.split("\n") { o.push(line.trim_start()) }
+    o
+}
+
+fn packed(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let b = std.sys.Fs.read(path) catch { _ => fail Wrong { why: "could not read $path" } }
+    std.enc.base64_str(std.compress.deflate.deflate_level(b, 9), .Standard)
+}
+
+fn version(json: str) -> str fails { Wrong } {
+    let key = "\"version\": \""
+    let at = json.find(key) catch { _ => fail Wrong { why: "package.json names no version" } }
+    let rest = json[at + key.len()..json.len()].clone()
+    let end = rest.find("\"") catch { _ => fail Wrong { why: "package.json names no version" } }
+    rest[0..end].clone()
+}
+
+fn pack(js: str, engine: str, glass: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let src = "$js/src"
+    let out = "$js/dist"
+    std.sys.Fs.make_dir_all(out) catch { _ => fail Wrong { why: "could not make $out" } }
+    let name = "3Bloodicom ${version(read("$js/package.json")?)?}"
+    let lib = inner(read("$src/index.js")?)
+    let cut = lib.find("\n") catch { _ => 0 }
+    let first = lib[0..cut].clone().replace("// NAME:", "// $name:")
+    let rest = lib[cut + 1..lib.len()].clone()
+    let body = "${inner(read("$src/engine.js")?)}\n// The engine: Blood compiled to WebAssembly, deflated, base64.\nconst ENGINE = '${packed(engine)?}';\n${UNPACK}const engineBytes = () => unpack(ENGINE);\n$rest\n"
+    write("$out/index.js", "$NOTICE$first\n${body}export { $PUBLIC };\n")?
+    write("$out/index.script.js", "$NOTICE$first\n// For plain script tags: everything is under window.DICOM\nwindow.DICOM = (() => {\n${body}return { $PUBLIC };\n})();\n")?
+    // The viewer: its page code, with the library and the worker's part as text for the worker.
+    let start = "\nif (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) onmessage = e => handle(e.data, (m, move) => postMessage(m, move || []));\n"
+    let worker = quoted("$body${inner(read("$src/viewer-worker.js")?)}$start")
+    let page = quoted(tight("<style>${read("$src/page/viewer.css")?}</style>${read("$src/page/viewer.html")?}"))
+    let view = inner(read("$src/viewer.js")?)
+    let top = view.find("\n") catch { _ => 0 }
+    let title = view[0..top].clone().replace("// NAME viewer:", "// $name viewer:")
+    let parts = "const WORKER = $worker;\nconst PAGE = $page;\n// The viewer's own logic: Blood compiled to WebAssembly.\nconst GLASS = '${packed(glass)?}';\n$UNPACK${view[top + 1..view.len()]}"
+    write("$out/viewer.js", "$NOTICE$title\n${parts}\nexport { DicomViewer };\n")?
+    write("$out/viewer.script.js", "$NOTICE$title\n(() => {\n${parts}\n})();\n")?
+    for f in ["index.d.ts", "viewer.d.ts"] { write("$out/$f", read("$src/$f")?)? }
+    for f in ["LICENSE", "NOTICE"] { write("$js/$f", read("$js/../$f")?)? }
+}

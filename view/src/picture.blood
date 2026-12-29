@@ -1,0 +1,319 @@
+namespace bloodicom_view
+
+// Everything the window knows about the picture in one place of the grid.
+
+/// Tags read for every picture, in the order `Pic.new` expects them.
+pub const PICTURE_TAGS: str = "PatientOrientation,ImageLaterality,Laterality,PatientName,PatientID,PatientBirthDate,PatientSex,PatientAge,StudyDate,StudyDescription,SeriesDescription,Manufacturer,ManufacturerModelName,Modality,WindowCenterWidthExplanation,ProtocolName,BodyPartExamined,ViewPosition,SeriesNumber,ContrastBolusAgent,ContrastBolusAgentSequence,StudyTime,ViewCodeSequence"
+
+/// How many those are, and when a film was taken or made, see `bloodicom.Doc.moment`.
+pub const PICTURE_TEXTS: u64 = 24
+
+pub struct Pic {
+    pub w: u64
+    pub h: u64
+    pub nc: u64
+    pub bits: u64
+    pub codec: bloodicom.Codec
+    pub frame: u64
+    pub overlays: u64
+    /// Values are Hounsfield units.
+    pub hu: bool
+    /// The file's own windows, then its tables, with their names.
+    pub windows: Vec<bloodicom.Voi>
+    pub names: Vec<str>
+    pub auto: bloodicom.Voi
+    pub full: bloodicom.Voi
+    pub first: bloodicom.Voi
+    /// The file has a window of its own, but it would leave the film white or black, so `first` was made from the pixels.
+    pub unfit: bool
+    pub scale: bloodicom.Scale
+    pub regions: Vec<bloodicom.Region>
+    pub plane: Option<bloodicom.Plane>
+    pub right: str
+    pub down: str
+    pub name: str
+    pub side: str
+    t: Vec<str>
+}
+
+const FROM: [bloodicom.ScaleFrom; 8] = [.Nothing, .Patient, .Corrected, .Detector, .Estimated, .Film, .Regions, .Unstated]
+const CODECS: [bloodicom.Codec; 6] = [.Raw, .Rle, .Jpeg, .JpegLossless, .JpegLs, .Jpeg2000]
+
+/// What a picture's header says, as numbers: the engine reads files, the window only gets this.
+/// Width, height, channels, bits, compression, overlays, brightness tables, mm down and across, where they come from,
+/// placed (2: only the directions hold), position 3, right 3, down 3, thickness, Hounsfield units or not; then how many windows
+/// and four numbers for each, how many marked ultrasound areas and seven numbers for each.
+pub fn facts(head: [u8], frame: u64) -> Vec<f64> fails { bloodicom.Bad } {
+    let doc = bloodicom.parse(head)?
+    let f = doc.info(head)?
+    let g = doc.groups()
+    let codec = 0.0
+    for i in 0..6u64 { if CODECS[i] == doc.codec { codec = i.to_f64() } }
+    let s = doc.scale(head, g, frame)
+    let out: Vec<f64> = [f.w.to_f64(), f.h.to_f64(), f.nc.to_f64(), f.store.stored.to_f64(), codec, doc.overlays(head, f).len().to_f64(), doc.tables(head).to_f64(), s.row, s.col, s.from.id().to_f64()]
+    if doc.plane(head, g, frame) is .Some(p) {
+        out.push(if p.own { 1.0 } else { 2.0 })
+        for v in [p.at, p.right, p.down] { for x in v { out.push(x) } }
+        out.push(p.thick)
+    } else { for _ in 0..11u64 { out.push(0.0) } }
+    out.push(if doc.hounsfield(head, g, frame) { 1.0 } else { 0.0 })
+    let w = doc.windows(head, g, frame)
+    out.push(w.len().to_f64())
+    for x in w {
+        out.push(x.center)
+        out.push(x.width)
+        out.push(x.kind.to_f64())
+        out.push(x.nth.to_f64())
+    }
+    let r: Vec<bloodicom.Region> = if s.from is .Regions { doc.areas(head) } else { [] }
+    out.push(r.len().to_f64())
+    for q in r { for x in [q.x0, q.y0, q.x1, q.y1, q.col, q.row, if q.length { 1.0 } else { 0.0 }] { out.push(x) } }
+    out
+}
+
+/// `n` as `facts` made it, `auto` two windows made from the pixels (centre, width, shape), then the brightness to start with and its table.
+pub fn Pic.new(n: [f64], frame: u64, auto: [f64], name: str, t: Vec<str>) -> Option<Pic> {
+    if n.len() < 24 || auto.len() < 10 || t.len() < PICTURE_TEXTS { return .None }
+    let count = n[22].to_u64()
+    if count > 64 { return .None }
+    let at = 23 + 4 * count
+    if n.len() <= at || n[at] > 1e6 || n.len() < at + 1 + 7 * n[at].to_u64() { return .None }
+    let windows: Vec<bloodicom.Voi> = []
+    let names: Vec<str> = []
+    let said = t[14].split("\\")
+    for i in 0..count {
+        let nth = n[26 + 4 * i].to_u64()
+        windows.push(bloodicom.Voi { center: n[23 + 4 * i], width: n[24 + 4 * i], kind: n[25 + 4 * i].to_u32(), nth })
+        let own = if nth < said.len() { trim(said[nth]) } else { "" }
+        names.push(if own != "" { own } else if count > 1 { "Window ${i + 1}" } else { "Window" })
+    }
+    let tables = n[6].to_u64()
+    for i in 1..=tables {
+        windows.push(bloodicom.Voi { table: i })
+        names.push(if tables > 1 { "Table $i" } else { "Table" })
+    }
+    let regions: Vec<bloodicom.Region> = []
+    for i in 0..n[at].to_u64() {
+        let r = n[at + 1 + 7 * i..at + 8 + 7 * i]
+        regions.push(bloodicom.Region { x0: r[0], y0: r[1], x1: r[2], y1: r[3], col: r[4], row: r[5], length: r[6] != 0.0 })
+    }
+    let po = t[0].split("\\")
+    let right = if po.len() > 1 { po[0].clone() } else { "" }
+    let down = if po.len() > 1 { po[1].clone() } else { "" }
+    let plane: Option<bloodicom.Plane> = .None
+    if n[10] != 0.0 {
+        let p = bloodicom.Plane { at: [n[11], n[12], n[13]], right: [n[14], n[15], n[16]], down: [n[17], n[18], n[19]], thick: n[20], own: n[10] == 1.0 }
+        // Some X-ray machines write a made-up place in the body beside the right letters.
+        if right == "" || down == "" || !bloodicom.film(std.bytes.of_str(t[13])) {
+            right = bloodicom.sides(p.right)
+            down = bloodicom.sides(p.down)
+        }
+        plane = .Some(p)
+    }
+    let first = bloodicom.Voi { center: auto[6], width: auto[7], kind: auto[8].to_u32(), table: auto[9].to_u64() }
+    let unfit = n[2] == 1.0 && windows.len() > 0 && !(first.center == windows[0].center && first.width == windows[0].width && first.table == windows[0].table)
+    .Some(Pic {
+        w: n[0].to_u64(), h: n[1].to_u64(), nc: n[2].to_u64(), bits: n[3].to_u64(), codec: CODECS[std.num.min(n[4].to_u64(), 5)], overlays: n[5].to_u64(), hu: n[21] != 0.0, frame, windows, names, regions, plane, right, down, name: name.clone(), side: if t[1] != "" { t[1].clone() } else { t[2].clone() }
+        scale: bloodicom.Scale { row: n[7], col: n[8], from: FROM[std.num.min(n[9].to_u64(), 7)] }
+        auto: bloodicom.Voi { center: auto[0], width: auto[1], kind: auto[2].to_u32() }
+        full: bloodicom.Voi { center: auto[3], width: auto[4], kind: auto[5].to_u32() }
+        first, unfit
+        t: t.clone()
+    })
+}
+
+pub fn Pic.who(p: Pic) -> str { named(p.t[3]) }
+
+/// How this film was taken, such as PA or LL. Films of one series differ in it.
+pub fn Pic.view(p: Pic) -> str { how_of(p.t[17], p.t[22], "")[0].clone() }
+
+/// What its own file says about contrast.
+pub fn Pic.agent(p: Pic) -> str { if p.t[19] != "" { p.t[19].clone() } else { p.t[20].clone() } }
+
+/// What stands over the picture. Its own file says it, never the first one of its series; `s` adds only what tells series apart.
+pub fn Pic.title(p: Pic, s: Series, hide: bool) -> str {
+    let names: Vec<str> = if hide { [p.t[10].clone(), p.t[15].clone(), p.t[16].clone()] } else { [p.t[10].clone(), p.t[15].clone(), p.t[9].clone(), p.t[16].clone(), p.name.clone()] }
+    joined([label_of(names, p.t[18], how_of(p.t[17], p.t[22], p.side)), s.extra.clone(), if s.daily { p.when(s) } else if s.clocked { p.at().clock() } else { "" }], ", ")
+}
+
+fn Pic.at(p: Pic) -> When { When { own: p.t[23].clone(), date: p.t[8].clone(), time: p.t[21].clone() } }
+
+pub fn Pic.when(p: Pic, s: Series) -> str { p.at().words(s.timed, s.clocked) }
+
+pub fn Pic.date(p: Pic) -> str { if p.t[8] == "" && p.t[23] == "" { "" } else { p.at().words(false, false) } }
+
+/// When the film was taken, day and time, or nothing.
+priv fn Pic.taken(p: Pic) -> str { if p.at().taken() { p.at().words(true, false) } else { "" } }
+
+pub fn put_voi(v: bloodicom.Voi, mut o: Out) {
+    if v.table > 0 {
+        o.key("table")
+        o.int(v.table)
+        return
+    }
+    o.key("center")
+    o.num(v.center)
+    o.key("width")
+    o.num(v.width)
+    o.key("shape")
+    o.str(v.shape())
+}
+
+priv fn pair_of(k: str, v: str, mut o: Out) {
+    o.key(k)
+    o.str(v)
+}
+
+priv fn three(v: [f64; 3], mut o: Out) {
+    o.list()
+    for x in v { o.num(x) }
+    o.end()
+}
+
+/// The facts for the page that holds the viewer, see viewer.d.ts.
+pub fn Pic.put(p: Pic, mut o: Out) {
+    o.map()
+    o.key("width")
+    o.int(p.w)
+    o.key("height")
+    o.int(p.h)
+    o.key("channels")
+    o.int(p.nc)
+    o.key("frame")
+    o.int(p.frame)
+    o.key("windows")
+    o.list()
+    for i in 0..p.windows.len() {
+        o.map()
+        pair_of("name", p.names[i], mut o)
+        put_voi(p.windows[i], mut o)
+        o.done()
+    }
+    o.end()
+    o.key("auto")
+    o.map()
+    put_voi(p.auto, mut o)
+    o.done()
+    o.key("full")
+    o.map()
+    put_voi(p.full, mut o)
+    o.done()
+    o.key("scale")
+    o.map()
+    o.key("row")
+    o.num(p.scale.row)
+    o.key("column")
+    o.num(p.scale.col)
+    pair_of("unit", if p.scale.from is .Nothing { "px" } else { "mm" }, mut o)
+    pair_of("source", p.scale.from.name(), mut o)
+    pair_of("note", p.scale.from.note(), mut o)
+    o.done()
+    o.key("regions")
+    o.list()
+    for r in p.regions {
+        if !r.length { continue }
+        o.map()
+        o.key("x0")
+        o.num(r.x0)
+        o.key("y0")
+        o.num(r.y0)
+        o.key("x1")
+        o.num(r.x1)
+        o.key("y1")
+        o.num(r.y1)
+        o.key("column")
+        o.num(r.col)
+        o.key("row")
+        o.num(r.row)
+        o.done()
+    }
+    o.end()
+    o.key("overlays")
+    o.int(p.overlays)
+    pair_of("compression", p.codec.name(), mut o)
+    o.key("hounsfield")
+    o.yes(p.hu)
+    o.key("bits")
+    o.int(p.bits)
+    pair_of("name", p.name, mut o)
+    pair_of("right", p.right, mut o)
+    pair_of("down", p.down, mut o)
+    o.key("place")
+    if p.plane is .Some(a) && a.own { three(a.at, mut o) } else { o.none() }
+    if p.plane is .Some(a) {
+        o.key("thickness")
+        o.num(a.thick)
+    }
+    pair_of("side", p.side, mut o)
+    o.key("patient")
+    o.map()
+    pair_of("name", p.who(), mut o)
+    pair_of("id", p.t[4], mut o)
+    pair_of("born", day(p.t[5]), mut o)
+    pair_of("sex", p.t[6], mut o)
+    pair_of("age", p.t[7], mut o)
+    o.done()
+    o.key("study")
+    o.map()
+    pair_of("date", day(p.t[8]), mut o)
+    pair_of("taken", p.taken(), mut o)
+    pair_of("description", p.t[9], mut o)
+    pair_of("series", p.t[10], mut o)
+    pair_of("view", p.view(), mut o)
+    pair_of("maker", joined([p.t[11].clone(), p.t[12].clone()], " "), mut o)
+    pair_of("modality", p.t[13], mut o)
+    o.done()
+    o.done()
+}
+
+priv fn row(k: str, v: str, mut o: Out) {
+    if v == "" { return }
+    o.list()
+    o.str(k)
+    o.str(v)
+    o.end()
+}
+
+/// The side panel: headed lists of what the file says, and what lengths rest on.
+pub fn Pic.details(p: Pic, hide: bool, known: bool, mut o: Out) {
+    o.list()
+    if !hide {
+        o.list()
+        o.str("Patient")
+        row("Name", p.who(), mut o)
+        row("ID", p.t[4], mut o)
+        row("Born", day(p.t[5]), mut o)
+        row("Age", p.t[7], mut o)
+        row("Sex", p.t[6], mut o)
+        o.end()
+    }
+    o.list()
+    o.str("Study")
+    row("Date", day(p.t[8]), mut o)
+    if !hide { row("Study", p.t[9], mut o) }
+    row("Series", p.t[10], mut o)
+    row("Kind", p.t[13], mut o)
+    row("View", p.view(), mut o)
+    row("Side", p.side, mut o)
+    row("Contrast", p.agent(), mut o)
+    row("Machine", joined([p.t[11].clone(), p.t[12].clone()], " "), mut o)
+    o.end()
+    o.list()
+    o.str("Picture")
+    if !hide { row("File", p.name, mut o) }
+    row("Taken", p.taken(), mut o)
+    row("Picture made", p.at().made_at(), mut o)
+    row("Size", "${p.w} × ${p.h}", mut o)
+    row("Depth", "${p.bits} bits", mut o)
+    row("Stored", if p.codec is .Raw { "not compressed" } else { p.codec.name() }, mut o)
+    if p.plane is .Some(a) { if a.thick > 0.0 { row("Slice", "${read(a.thick)} mm thick", mut o) } }
+    o.end()
+    o.end()
+    if known {
+        o.str("Your own scale, from an object of known size.")
+        return
+    }
+    let s = p.scale.from.note()
+    if !(p.scale.from is .Nothing | .Regions) { s.push(" One pixel is ${short(p.scale.col, 4)} × ${short(p.scale.row, 4)} mm.") }
+    o.str(s)
+}

@@ -1,0 +1,339 @@
+namespace bloodicom
+
+// Taking the patient out of a file: the Basic Application Level Confidentiality Profile of PS3.15, table
+// E.1-1, applied at every depth. The table leaves many tags out. For those the rule here is: numbers and short codes stay, and
+// so does a short list of technical texts (scanner, software, sequence names); every other text is emptied, and data of no
+// known form is removed. Private tags, overlays and tags the standard does not know are removed.
+// It cannot see text that is part of the picture itself; `Cleaned.burned` says when to look.
+
+pub struct Deid {
+    /// Secret that ties old UIDs to new ones. The same key gives the same new UIDs, so files of one
+    /// study cleaned with one key still belong together.
+    pub key: Vec<u8>
+    /// Tags to leave as they are.
+    pub keep: Vec<u32> = []
+    /// Move every date by this many days instead of removing it.
+    pub shift: Option<i64> = .None
+}
+
+/// What the file says about text burned into the picture.
+@derive(Copy, Eq, Show)
+pub enum Burned {
+    No
+    Yes
+    NotSaid
+}
+
+pub struct Cleaned {
+    pub bytes: Vec<u8>
+    pub burned: Burned
+}
+
+/// The profile's action for a tag, 0 if it is not listed.
+fn action(tag: u32) -> u8 {
+    if find_line(DEID, tag) is .Some(i) { return DEID[i + 8] }
+    0
+}
+
+fn Deid.new_uid(r: Deid, old: [u8]) -> Vec<u8> {
+    if old.len() == 0 { return [] }
+    let h = std.crypto.hmac_sha256(r.key, old)
+    // The first 128 bits as a decimal number under 2.25, with the marks of a random UUID.
+    let q = [0u64; 4]
+    for i in 0..4u64 { q[i] = std.bytes.load_u32_be(h, 4 * i).to_u64() }
+    q[1] = (q[1] & 0xFFFF_0FFF) | 0x4000
+    q[2] = (q[2] & 0x3FFF_FFFF) | 0x8000_0000
+    let digits: Vec<u8> = []
+    loop {
+        let rem: u64 = 0
+        let any: u64 = 0
+        for i in 0..4u64 {
+            let v = (rem << 32) | q[i]
+            q[i] = v / 10
+            rem = v % 10
+            any |= q[i]
+        }
+        digits.push('0' + rem.to_u8())
+        if any == 0 { break }
+    }
+    let out = std.bytes.of_str("2.25.")
+    let n = digits.len()
+    for i in 0..n { out.push(digits[n - 1 - i]) }
+    out
+}
+
+/// Days since 1 March of year 0, and back (proleptic Gregorian).
+priv fn days_of(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = y / 400
+    let yoe = y - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
+}
+
+priv fn date_of(z: i64) -> (i64, i64, i64) {
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1i64 } else { 0i64 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// The day of a date as files write it, counted from a fixed day long ago; none when it is no full date.
+pub fn day_number(s: str) -> Option<i64> {
+    let b = std.bytes.of_str(s)
+    if b.len() != 8 { return .None }
+    let n: i64 = 0
+    for c in b {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_i64()
+    }
+    let m = (n / 100) % 100
+    let d = n % 100
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    .Some(days_of(n / 10000, m, d))
+}
+
+/// One DA or DT value moved by whole days; empty when it is anything else than one full date (and time).
+fn moved(s: [u8], days: i64) -> Vec<u8> {
+    if s.len() < 8 || s.len() > 26 { return [] }
+    let n: i64 = 0
+    for i in 0..s.len() {
+        let c = s[i]
+        if c >= '0' && c <= '9' {
+            if i < 8 { n = n * 10 + (c - '0').to_i64() }
+            continue
+        }
+        // After the day: hours to seconds, a fraction, and the distance from Greenwich as sign and four digits.
+        if i == 14 && c == '.' { continue }
+        if i >= 8 && (c == '+' || c == '-') && s.len() == i + 5 { continue }
+        return []
+    }
+    let m = (n / 100) % 100
+    let d = n % 100
+    if m < 1 || m > 12 || d < 1 || d > 31 || n < 10000 { return [] }
+    let z = days_of(n / 10000, m, d) + days
+    if z < 366 || z > 3_652_000 { return [] }
+    let (y, a, b) = date_of(z)
+    let v = y * 10000 + a * 100 + b
+    let out = std.slice.to_vec(s)
+    let p: i64 = 10_000_000
+    for i in 0..8u64 {
+        out[i] = '0' + ((v / p) % 10).to_u8()
+        p = p / 10
+    }
+    out
+}
+
+/// A harmless value for attributes that must not be empty.
+priv fn dummy(v: u32) -> Vec<u8> {
+    let s = if v == vr('D', 'A') { "20000101" }
+        else if v == vr('T', 'M') { "000000" }
+        else if v == vr('D', 'T') { "20000101000000" }
+        else if v == vr('A', 'S') { "000Y" }
+        else if v == vr('D', 'S') || v == vr('I', 'S') { "0" }
+        else if v == vr('P', 'N') || v == vr('L', 'O') || v == vr('S', 'H') || v == vr('L', 'T') || v == vr('S', 'T') || v == vr('U', 'T') || v == vr('U', 'C') || v == vr('C', 'S') || v == vr('A', 'E') { "REMOVED" }
+        else { "" }
+    std.bytes.of_str(s)
+}
+
+/// Texts about the machine, not about a person, that later programs need.
+const TECHNICAL: [u32; 30] = [
+    0x0008_0070, 0x0008_1090, 0x0018_0024, 0x0018_0031, 0x0018_0085, 0x0018_1016, 0x0018_1018, 0x0018_1019, 0x0018_1020, 0x0018_1040,
+    0x0018_1061, 0x0018_1064, 0x0018_1160, 0x0018_1161, 0x0018_1180, 0x0018_1210, 0x0018_1250, 0x0018_1251, 0x0018_1260, 0x0018_1261,
+    0x0018_702A, 0x0018_702B, 0x0018_9005, 0x0018_9041, 0x0018_9050, 0x0020_9056, 0x0028_1054, 0x0028_1055, 0x0028_3003, 0x0028_3004,
+]
+
+/// UIDs of kinds of objects and of file forms, not of one object.
+const CLASSES: [u32; 9] = [0x0008_0016, 0x0008_001A, 0x0008_001B, 0x0008_0062, 0x0008_010C, 0x0008_1150, 0x0008_115A, 0x0008_3002, 0x3010_0052]
+
+/// Colour and brightness tables.
+priv fn table_data(tag: u32) -> bool { (tag >= 0x0028_1201 && tag <= 0x0028_1223) || tag == 0x0028_3006 }
+
+/// Coding schemes whose words are published, so that nothing else can stand in them.
+fn published(scheme: [u8]) -> bool {
+    for s in "DCM SCT SRT SNM3 99SDM LN UCUM RADLEX FMA MA UMLS I10 I10P ICD10 RXNORM PUBCHEM_CID".split(" ") { if scheme.eq(std.bytes.of_str(s)) { return true } }
+    false
+}
+
+/// Is every value a plain code: at most 16 letters, digits and simple signs? The standard allows no small letters, and a name
+/// is more often written with them.
+priv fn code_like(s: [u8], small: bool) -> bool {
+    let n: u64 = 0
+    for c in s {
+        if c == '\\' {
+            n = 0
+            continue
+        }
+        n += 1
+        let good = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (small && c >= 'a' && c <= 'z') || c == ' ' || c == '_' || c == '-' || c == '.' || c == '/' || c == '+' || c == '*' || c == 0
+        if !good || n > 16 { return false }
+    }
+    true
+}
+
+fn uid_like(s: [u8]) -> bool {
+    for c in s { if !((c >= '0' && c <= '9') || c == '.' || c == '\\' || c == 0 || c == ' ') { return false } }
+    true
+}
+
+/// Bytes of one number of this kind, 0 for everything that is no plain number.
+priv fn number_width(v: u32) -> u64 {
+    if v == vr('U', 'S') || v == vr('S', 'S') || v == XS { return 2 }
+    if v == vr('U', 'L') || v == vr('S', 'L') || v == vr('F', 'L') || v == vr('A', 'T') { return 4 }
+    if v == vr('F', 'D') || v == vr('S', 'V') || v == vr('U', 'V') { return 8 }
+    0
+}
+
+/// Do these bytes, meant as numbers, read as words?
+priv fn wordy(s: [u8]) -> bool {
+    let n: u64 = 0
+    for c in s {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { n += 1 } else if !(c == ' ' || c == '^' || c == '=' || c == '.' || c == ',' || c == '-' || c == '\\' || c == 0 || c >= 128 || (c >= '0' && c <= '9')) { return false }
+    }
+    s.len() >= 4 && n >= 3 && n * 2 >= s.len()
+}
+
+priv fn number_like(s: [u8]) -> bool {
+    let i: u64 = 0
+    while i <= s.len() {
+        let j = i
+        while j < s.len() && s[j] != '\\' { j += 1 }
+        let t = trimmed(s[i..j])
+        if t.len() > 16 || (t.len() > 0 && parse_ds(t).is_none()) { return false }
+        i = j + 1
+    }
+    true
+}
+
+/// One value after another, each changed by `each`.
+priv fn for_each(body: [u8], mut out: Vec<u8>, each: [u8] -> Vec<u8>) {
+    let i: u64 = 0
+    while i < body.len() {
+        let j = i
+        while j < body.len() && body[j] != '\\' { j += 1 }
+        let z = j
+        while z > i && (body[z - 1] == 0 || body[z - 1] == ' ') { z -= 1 }
+        if i > 0 { out.push('\\') }
+        for c in each(body[i..z]) { out.push(c) }
+        i = j + 1
+    }
+}
+
+/// Is a value of this kind, by the file's word or by the standard's? Of two kinds the stricter rule counts.
+@derive(Copy)
+struct Kinds { a: u32, b: u32 }
+
+priv fn Kinds.has(k: Kinds, a: u8, b: u8) -> bool { k.a == vr(a, b) || k.b == vr(a, b) }
+
+/// `v` is the kind of value the file states, `coded` that the element is part of a code from a published list.
+fn Deid.decide(r: Deid, tag: u32, v: u32, seq: bool, coded: bool, body: [u8], mut fresh: Vec<u8>) -> Act {
+    if tag == 0x0008_0005 {
+        // Names of character sets, nothing else.
+        for_each(body, mut fresh, { s => if s.len() <= 16 && (s.starts_with(b"ISO") || s.starts_with(b"GB")) { std.slice.to_vec(s) } else { [] } })
+        return .Put
+    }
+    for k in r.keep { if k == tag { return if seq { .Enter } else { .Keep } } }
+    let g = tag >> 16
+    if tag == PIXEL_DATA { return .Keep }
+    if g == 0x7FE0 || (g & 1) == 1 || (g >> 8) == 0x50 || (g >> 8) == 0x60 { return .Drop }
+    let known = vr_of(tag)
+    if known == 0 { return .Drop }
+    // A sequence that is none, or none that should be one: nobody can say what is in there.
+    if seq != (known == SQ) { return .Drop }
+    let is = Kinds { a: v, b: known }
+    let day = is.has('D', 'A') || is.has('D', 'T')
+    let a = action(tag)
+    // Birth and death dates in other calendars and order numbers of older versions of the standard, which the table leaves out.
+    for t in [0x0010_0033u32, 0x0010_0034, 0x0010_0035, 0x0040_1006, 0x0040_1007, 0x0040_2006, 0x0040_2007] { if tag == t { return .Drop } }
+    if a == 'S' || (a == 0 && seq) { return .Enter }
+    if r.shift is .Some(n) {
+        if day {
+            for_each(body, mut fresh, { s => moved(s, n) })
+            return .Put
+        }
+        if is.has('T', 'M') {
+            for c in body { if !((c >= '0' && c <= '9') || c == '.' || c == ' ' || c == '\\' || c == 0) { return .Put } }
+            return .Keep
+        }
+    }
+    if a == 0 {
+        if is.has('U', 'I') {
+            for t in CLASSES { if t == tag { return if uid_like(body) { .Keep } else { .Put } } }
+            for_each(body, mut fresh, { s =>
+                if s.starts_with(b"1.2.840.10008.") { std.slice.to_vec(s) } else { r.new_uid(s) }
+            })
+            return .Put
+        }
+        for t in TECHNICAL { if t == tag { return .Keep } }
+        if tag >= 0x0008_0100 && tag <= 0x0008_0104 && coded { return .Keep }
+        for t in [vr('P', 'N'), vr('D', 'A'), vr('D', 'T'), vr('T', 'M'), vr('A', 'S'), vr('L', 'O'), vr('S', 'H'), vr('U', 'C'), vr('L', 'T'), vr('S', 'T'), vr('U', 'T'), vr('U', 'R'), vr('A', 'E')] { if v == t || known == t { return .Put } }
+        if is.has('C', 'S') {
+            if code_like(body, tag == 0x0028_0004) { return .Keep }
+            for_each(body, mut fresh, { s => if code_like(s, false) { std.slice.to_vec(s) } else { [] } })
+            return .Put
+        }
+        let width = number_width(known)
+        if width > 0 && !(locked(tag) && body.len() <= 8) {
+            let stated = v == 0 || v == UN || v == XS || number_width(v) > 0
+            if !stated || body.len() % width != 0 || wordy(body) { return .Put }
+        }
+        if is.has('D', 'S') || is.has('I', 'S') { return if number_like(body) { .Keep } else { .Put } }
+        if (known >> 8) == 0x4F || (v >> 8) == 0x4F { return if table_data(tag) && !wordy(body) { .Keep } else { .Drop } }
+        return .Keep
+    }
+    if a == 'X' { return .Drop }
+    if a == 'U' {
+        for_each(body, mut fresh, { s => r.new_uid(s) })
+        return .Put
+    }
+    if a == 'D' && !seq { fresh = dummy(if v == UN || v == 0 { known } else { v }) }
+    .Put
+}
+
+priv fn Doc.burned(doc: Doc, d: [u8]) -> Burned {
+    if doc.find(0x0028_0301) is .Some(e) {
+        let t = text_of(d, e)
+        if t.eq(b"NO") { return .No }
+        if t.eq(b"YES") { return .Yes }
+    }
+    .NotSaid
+}
+
+/// Remove identity, then make `edits`. `d` must be the plain (inflated) bytes `doc` was read from.
+pub fn deidentify(d: [u8], doc: Doc, edits: Vec<Edit>, move r: Deid) -> Cleaned fails { Bad } {
+    if r.key.len() < 16 { fail .BadValue }
+    let shifted = r.shift.is_some()
+    // What the result says about itself must be true: with a listed tag kept it no longer follows the profile, and with one about
+    // the patient kept the patient is still in it.
+    let whole = true
+    let gone = true
+    for k in r.keep {
+        if action(k) != 0 { whole = false }
+        if (k >> 16) == 0x10 && action(k) != 0 { gone = false }
+    }
+    let notes: Vec<Edit> = []
+    notes.push(Edit { tag: 0x0012_0062, value: std.bytes.of_str(if gone { "YES" } else { "NO" }) })
+    notes.push(Edit { tag: 0x0012_0063, value: std.bytes.of_str(if whole { "PS3.15 2026c Basic Profile; pixels not checked" } else { "PS3.15 2026c, some tags kept; pixels not checked" }) })
+    notes.push(Edit { tag: 0x0028_0303, value: std.bytes.of_str(if shifted { "MODIFIED" } else { "REMOVED" }) })
+    let c = std.bytes.Bytes.new()
+    if whole { code_item(mut c, doc, "113100", "Basic Application Confidentiality Profile")? }
+    if shifted { code_item(mut c, doc, "113107", "Retain Longitudinal Temporal Information Modified Dates Option")? }
+    notes.push(Edit { tag: 0x0012_0064, value: c.into_vec(), raw: true })
+    let burned = doc.burned(d)
+    let out = clean_pixels(rewrite(d, doc, notes, .Some(r))?)?
+    if edits.len() > 0 { out = rewrite(out, parse(out)?, edits, .None)? }
+    Cleaned { bytes: out, burned }
+}
+
+priv fn code_item(mut o: std.bytes.Bytes, doc: Doc, code: str, meaning: str) fails { Bad } {
+    let b = std.bytes.Bytes.new()
+    put_value(mut b, 0x0008_0100, vr('S', 'H'), std.bytes.of_str(code), doc.explicit, doc.big)?
+    put_value(mut b, 0x0008_0102, vr('S', 'H'), std.bytes.of_str("DCM"), doc.explicit, doc.big)?
+    put_value(mut b, 0x0008_0104, vr('L', 'O'), std.bytes.of_str(meaning), doc.explicit, doc.big)?
+    put_head(mut o, ITEM, 0, b.len().to_u32(), doc.explicit, doc.big)?
+    o.push_bytes(b.view_of())
+}
+

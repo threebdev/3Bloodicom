@@ -1,0 +1,144 @@
+namespace bloodicom
+
+fn plain(w: u16, h: u16, px: Vec<u16>) -> std.bytes.Bytes {
+    // A tiny explicit little-endian file built by hand.
+    let b = std.bytes.Bytes.new()
+    for _ in 0..128u64 { b.push_byte(0) }
+    b.push_str("DICM")
+    let us = [(0x0028_0002u32, 1u16), (0x0028_0010, h), (0x0028_0011, w), (0x0028_0100, 16), (0x0028_0101, 16), (0x0028_0102, 15), (0x0028_0103, 0)]
+    b.push_u16_le(2)
+    b.push_u16_le(0x10)
+    b.push_str("UI")
+    b.push_u16_le(20)
+    b.push_str("1.2.840.10008.1.2.1")
+    b.push_byte(0)
+    for e in us {
+        b.push_u16_le((e.0 >> 16).to_u16())
+        b.push_u16_le(e.0.to_u16())
+        b.push_str("US")
+        b.push_u16_le(2)
+        b.push_u16_le(e.1)
+    }
+    b.push_u16_le(0x7FE0)
+    b.push_u16_le(0x10)
+    b.push_str("OW")
+    b.push_u16_le(0)
+    b.push_u32_le((px.len() * 2).to_u32())
+    for v in px { b.push_u16_le(v) }
+    b
+}
+
+test "a hand-made file reads back" {
+    let f = plain(3, 2, [1, 2, 3, 400, 500, 65535])
+    let doc = parse(f.view_of())?
+    let out = Vec.filled<u16>(6, 0)
+    decode(f.view_of(), doc, 0, mut out)?
+    assert out[3] == 400
+    assert out[5] == 65535
+}
+
+test "every cut of a file fails cleanly or stays whole" {
+    let f = plain(3, 2, [1, 2, 3, 400, 500, 65535])
+    let whole = f.len()
+    for n in 0..whole {
+        let cut = f.view_of()[0..n]
+        let r = try parse(cut)
+        if r is .Ok(doc) {
+            let out = Vec.filled<u16>(6, 0)
+            let q = try decode(cut, doc, 0, mut out)
+            assert q.is_err()
+        }
+    }
+}
+
+test "decimal strings" {
+    assert (parse_ds(b" -1.5e2 ") ?? 0.0) == -150.0
+    assert (ds_nth(b"0.125\\0.25", 1) ?? 0.0) == 0.25
+    assert parse_ds(b"12abc").is_none()
+    assert parse_ds(b"").is_none()
+}
+
+test "lookup table: window ends and inversion" {
+    let f = plain(1, 1, [0])
+    let doc = parse(f.view_of())?
+    let i = doc.info(f.view_of())?
+    let g = doc.groups()
+    let lut = Vec.filled<u8>(65536, 0)
+    doc.build_lut(f.view_of(), g, 0, i, Voi { center: 1000.0, width: 400.0 }, mut lut)?
+    assert lut[799] == 0
+    assert lut[1200] == 255
+    assert lut[1000] >= 127 && lut[1000] <= 129
+    doc.build_lut(f.view_of(), g, 0, i, Voi { center: 1000.0, width: 400.0, invert: true }, mut lut)?
+    assert lut[799] == 255
+}
+
+test "drawing at one to one copies pixels" {
+    let px: Vec<u16> = [10, 20, 30, 40, 50, 60]
+    let lut = Vec.filled<u8>(65536, 0)
+    for i in 0..256u64 { lut[i] = i.to_u8() }
+    let out = Vec.filled<u32>(6, 0)
+    draw(px, 3, 2, 1, lut, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0], 0xFF00_0000, 3, 2, mut out)?
+    assert out[0] == 0xFF0A_0A0A
+    assert out[5] == 0xFF3C_3C3C
+}
+
+test "the beginning of a file is enough only when nothing else can matter" {
+    let n: u64 = 40
+    let px: Vec<u16> = []
+    for i in 0..n * n { px.push(i.to_u16()) }
+    let f = plain(n.to_u16(), n.to_u16(), px)
+    let d = f.view_of()
+    let size = d.len()
+    let tail = d[size - 8..size]
+    let head = d[0..size - n * n * 2 + 16]
+    assert enough(head, tail, size)
+    // Cut short, or with something behind the pixels: other lengths than the header leads to.
+    for other in [size - 1, size - 100, size + 1, size + 8, size + 5000] { assert !enough(head, tail, other) }
+    // A beginning that ends in the header, or right behind it.
+    for k in 0..head.len() { assert !enough(d[0..k], tail, size) }
+    assert !enough(d, tail, size)
+    // The same with a sequence of unknown length before the pixels that holds no items: its end may lie anywhere.
+    let odd = std.slice.to_vec(d[0..162])
+    odd.append_cloned([0x09, 0x00, 0x01, 0x10, 0x53, 0x51, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 1, 2, 3, 4, 5, 6, 7, 8])
+    odd.append_cloned(std.slice.to_vec(d[162..size]))
+    assert !enough(odd.view_of()[0..head.len() + 20], tail, size + 20)
+}
+
+test "compressed files: one picture in one piece, up to the end mark" {
+    let make = [(1u16, true, 1u64), (2, true, 1), (1, false, 1), (1, true, 2)]
+    for m in make {
+        let b = std.bytes.Bytes.new()
+        for _ in 0..128u64 { b.push_byte(0) }
+        b.push_str("DICM")
+        b.push_u16_le(2)
+        b.push_u16_le(0x10)
+        b.push_str("UI")
+        b.push_u16_le(22)
+        b.push_str("1.2.840.10008.1.2.4.80")
+        b.push_u16_le(0x28)
+        b.push_u16_le(8)
+        b.push_str("IS")
+        b.push_u16_le(2)
+        b.push_str("${m.0} ")
+        b.push_u16_le(0x7FE0)
+        b.push_u16_le(0x10)
+        b.push_str("OB")
+        b.push_u16_le(0)
+        b.push_u32_le(UNDEF)
+        b.push_u32_le(0xE000_FFFE)
+        b.push_u32_le(0)
+        let at = b.len()
+        for _ in 0..m.2 {
+            b.push_u32_le(0xE000_FFFE)
+            b.push_u32_le(1000)
+            for i in 0..1000u64 { b.push_byte((i % 251).to_u8()) }
+        }
+        b.push_u32_le(if m.1 { 0xE0DD_FFFE } else { 0 })
+        b.push_u32_le(0)
+        let d = b.view_of()
+        let good = m.0 == 1 && m.1 && m.2 == 1
+        assert enough(d[0..at + 100], d[d.len() - 8..d.len()], d.len()) == good
+        assert !enough(d[0..at + 100], d[d.len() - 9..d.len() - 1], d.len() - 1)
+    }
+}
+
