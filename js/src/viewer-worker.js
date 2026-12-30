@@ -3,7 +3,7 @@
 // One study at a time. Opening files makes a new one, and work that is still under way for the old one goes on with that and
 // is thrown away with it: nothing of one study can reach the next.
 let S = study();
-function study(files = [], known = new Map()) { return { files, known, stacks: [], painters: new Map(), volumes: new Map(), places: new Set(), build: null }; }
+function study({ files = [], known = new Map(), partly = [] } = {}) { return { files, known, partly, stacks: [], painters: new Map(), volumes: new Map(), places: new Set(), build: null }; }
 const tagLists = [], GONE = Object.assign(new Error('gone'), { gone: true });
 const wanted = which => tagLists[which] ||= new TextDecoder().decode(run(m => m.sized(2048, (p, n) => m.x.dcm_view_tags(which, p, n)))).split(',');
 /** A tag as text; of a list of codes the first one's meaning. */
@@ -46,13 +46,13 @@ async function again(s, file) {
 
 const does = {
   async load({ sources, keep }, tell) {
-    if (!keep) near.length = 0; const s = S = keep ? study(S.files, S.known) : study();
-    const problems = []; let done = 0;
+    if (!keep) near.length = 0; const s = S = study(keep ? S : {});
+    const problems = [...s.partly]; let done = 0; // A cut film that stays open keeps its notice
     // Of many files only the beginnings are read here, some ahead of their turn. A file's pixels are read when it is shown.
     const ahead = []; let next = 0; const more = () => { while (sources.length > 1 && next < sources.length && next < done + 16) { const { data } = sources[next]; (ahead[next++] = pieceOf(data)).catch(() => { }); } };
     for (const { name, data } of sources) {
       more(); const piece = ahead[done]; delete ahead[done];
-      try { const f = await (piece ? openPiece(data, await piece) : open(data)); f.name = name; if (f.hasPicture) { if (data instanceof Blob) f.blob = data; if (!await again(s, f)) { hold(f); s.files.push(f); const n = Number(f.text('NumberOfFrames')); if (n > f.frames && f.compression !== 'unknown') problems.push([name, `${n - f.frames} of ${n} pictures of this file are missing.`, 'partly shown']); } } else problems.push([name, f.problem.message]); }
+      try { const f = await (piece ? openPiece(data, await piece) : open(data)); f.name = name; if (f.hasPicture) { if (data instanceof Blob) f.blob = data; if (!await again(s, f)) { hold(f); s.files.push(f); const n = Number(f.text('NumberOfFrames')); if (n > f.frames && f.compression !== 'unknown') { const p = [name, `${n - f.frames} of ${n} pictures of this file are missing.`, 'partly shown']; problems.push(p); s.partly.push(p); } } } else problems.push([name, f.problem.message]); }
       catch (e) { problems.push([name, e instanceof DicomError ? e.message : 'The file could not be read.']); }
       if (++done % 20 === 0) tell({ progress: done / sources.length });
     }
@@ -111,5 +111,5 @@ async function build(s, b) {
 }
 export async function handle({ id, do: what, ...rest }, post) {
   try { const r = await does[what](rest, m => post({ id, ...m })); post({ id, done: r?.pixels || r }, r?.move); }
-  catch (e) { if (e === GONE) return post({ id, gone: true }); post({ id, error: e instanceof DicomError || e?.constructor === Error ? e.message : 'This picture is damaged and could not be shown.' }); }
+  catch (e) { if (e === GONE) return post({ id, gone: true }); post({ id, error: ['NotReadableError', 'NotFoundError'].includes(e?.name) ? 'This file has changed or is gone. Please open it again.' : e instanceof DicomError || e?.constructor === Error ? e.message : 'This picture is damaged and could not be shown.' }); }
 }

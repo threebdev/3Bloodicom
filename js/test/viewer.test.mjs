@@ -473,6 +473,83 @@ test('the window stays within reach of the values, and a slow notch on a Mac is 
 test('a touchpad drawn a little aslant moves the slices like one drawn straight', async () => {
   const p = await show('/m'), r = await p.evaluate(async l => { await V.open(l, { layout: 1 }); await still(); const out = []; for (const steps of [[4, 4, 0], [4, 4]]) { await V.set({ index: 10 }); for (let i = 0; i < 10; i++) for (const d of steps) V.act('wheel', [0, 200, 200, d, 0, 0]); await still(); out.push(V.state.index - 10); } return out; }, cts); assert.deepEqual(r, [2, 2]); assert.deepEqual(p.errors, []); await p.close();
 });
+// ---- 0.1.1: a slice at once, the planes when they are built ----
+// `hold` keeps back the engine's answers of one kind until `V.free()`; `puts` notes what every picture on a place was asked as, and how many places there were.
+const slow = p => p.evaluate(() => {
+  self.hold = kind => { const d = V.desk, ask = d.ask, wait = new Promise(r => V.free = () => { d.ask = ask; r(); }); d.ask = async function (w, ...a) { const r = await ask.call(this, w, ...a); if (w === kind) await wait; return r; }; };
+  self.seen = async f => { for (let i = 0; i < 400 && !f(); i++) await new Promise(r => setTimeout(r, 5)); if (!f()) throw new Error('never came'); }; self.early = () => seen(() => !V.say.hidden && V.say.classList.contains('thin') && V.state && !V.panes.some(q => q.busy));
+  self.line = () => V.say.hidden ? '' : V.say.querySelector('.msg').textContent; self.gray = (k = K()) => { const { data: d, width: w, height: h } = pixels(k); return d[4 * ((h >> 1) * w + (w >> 1) + 9)]; };
+});
+test('a CT that opens in three planes shows its middle slice at once, in use and under its own name, and the planes meet where the user has gone', async () => {
+  const p = await show('/m'); await slow(p); const r = await p.evaluate(async l => {
+    await V.open('x.dcm'); hold('solid'); const all = V.open(l, { layout: 'planes' }); await early(); const a = [V.state.layout, V.state.index, words(), line(), 0, getComputedStyle(V.say).pointerEvents];
+    V.set({ window: { center: 500, width: 1800 } }); await seen(() => /C 500/.test(words()[1]) && !V.panes[0].busy); a[4] = gray(); V.act('slide', [0, 9]); await seen(() => V.state.index === 9 && !V.panes[0].busy); const b = [words()[2], gray()], c = gray(), said = line();
+    V.free(); await all; await still(); const d = [V.state.layout, line(), V.panes.length, words(0), gray(0), V.state.point[2], V.state.tool]; await V.set({ layout: 1 }); await still(); return { a, b, c, said, d, back: [V.state.index, gray()] };
+  }, steps);
+  assert.equal(r.a[0], 1); assert.equal(r.a[1], 6); assert.match(r.a[2][0], /^Steps\n/); assert.equal(r.a[2][2], '7 / 12'); assert.match(r.a[3], /^Building the three planes… \d+%$/); assert.equal(r.a[5], 'none'); assert.equal(r.b[0], '10 / 12'); assert.ok(r.b[1] > r.a[4], 'another slice'); assert.match(r.said, /^Building/);
+  assert.equal(r.d[0], 'planes'); assert.equal(r.d[1], ''); assert.equal(r.d[2], 3); assert.match(r.d[3][0], /^Axial\nSteps/); assert.match(r.d[3][1], /C 500 {2}W 1800/); assert.ok(Math.abs(r.d[4] - r.c) <= 1, `${r.d[4]} ${r.c}`); assert.equal(r.d[6], 'cross'); assert.deepEqual(r.back, [9, r.c]); assert.deepEqual(p.errors, []); await p.close();
+});
+test('a slice that is still being drawn when the planes come is not put under a plane\'s name', async () => {
+  const p = await show('/m'); await slow(p); const r = await p.evaluate(async l => {
+    await V.open('x.dcm'); const log = [], put = CanvasRenderingContext2D.prototype.putImageData; CanvasRenderingContext2D.prototype.putImageData = function (...a) { put.apply(this, a); const k = V.panes.findIndex(q => q.cv === this.canvas); if (k >= 0) log.push([V.panes.length, k]); };
+    hold('draw'); const all = V.open(l, { layout: 'planes' }); await seen(() => V.panes.length === 3); await new Promise(r => setTimeout(r, 60)); const before = log.length, dark = gray(0); V.free(); await all; await still(); const n = log.filter(x => x[1] === 0).length; const mine = gray(0); V.panes[0].paint(); await still(); return { before: log.slice(0, before), dark, n, mine, again: gray(0) };
+  }, steps);
+  assert.ok(r.before.every(x => x[0] === 3 && x[1] > 0), JSON.stringify(r)); assert.equal(r.dark, 0); assert.equal(r.n, 1, 'only the plane itself'); assert.equal(r.mine, r.again); assert.deepEqual(p.errors, []); await p.close();
+});
+test('whoever measures on the early slice stays there, and the planes come at a press', async () => {
+  const p = await show('/m'); await slow(p); const r = [];
+  for (const tool of ['length', 'angle']) {
+    const at = await p.evaluate(async (l, tool) => { await V.open('x.dcm'); hold('solid'); self.all = V.open(l, { layout: 'planes' }); await early(); V.do(tool); const r = V.panes[0].el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }, steps, tool);
+    await p.mouse.move(at[0] - 60, at[1]); await p.mouse.down(); await p.mouse.move(at[0], at[1], { steps: 3 }); await p.evaluate(async () => { V.free(); await all; await still(); }); await p.mouse.move(at[0] + 60, at[1], { steps: 3 }); await p.mouse.up();
+    r.push(await p.evaluate(async () => { await still(); const m = V.state.measurements, a = [V.state.layout, V.state.tool, m.length, m[0]?.slice, /^The three planes are ready/.test(line())]; V.views.querySelector('[data-l=planes]').click(); await still(); return [...a, V.state.layout, V.panes.length, line()]; }));
+  }
+  for (const [i, t] of ['length', 'angle'].entries()) assert.deepEqual(r[i], [1, t, 1, 6, true, 'planes', 3, '']); assert.deepEqual(p.errors, []); await p.close();
+});
+test('nothing is taken from under a finger: the planes wait until the last one is lifted', async () => {
+  const p = await show('/m'); await slow(p); const r = await p.evaluate(async l => {
+    await V.open('x.dcm'); hold('solid'); const all = V.open(l, { layout: 'planes' }), o = []; await early(); const { W, H, dpr } = V.panes[0], ev = (w, id, x) => V.act(w, w === 'up' ? [0, id, 0] : [0, id, W * x, H / 2, 0, 0]); V.do('pan'); ev('down', 1, .4); ev('down', 2, .6); V.free(); await all; await still(); o.push(V.panes.length); ev('up', 1); await still(); o.push(V.panes.length, line().slice(0, 8)); ev('up', 2); await still(); o.push(V.panes.length, line()); return o;
+  }, steps); assert.deepEqual(r, [1, 1, 'Building', 3, '']); assert.deepEqual(p.errors, []); await p.close();
+});
+test('the planes wait for the slider too', async () => {
+  const p = await show('/m'); await slow(p); const at = await p.evaluate(async l => { await V.open('x.dcm'); hold('solid'); self.all = V.open(l, { layout: 'planes' }); await early(); const r = V.panes[0].slide.getBoundingClientRect(); return [r.x, r.y + r.height / 2, r.width]; }, steps);
+  await p.mouse.move(at[0] + at[2] * .5, at[1]); await p.mouse.down(); await p.mouse.move(at[0] + at[2] * .7, at[1], { steps: 3 }); const a = await p.evaluate(async () => { V.free(); await all; await still(); return [V.panes.length, V.state.index]; }); await p.mouse.up(); const b = await p.evaluate(async () => { await still(); return [V.panes.length, V.state.point[2], V.series]; });
+  assert.equal(a[0], 1); assert.ok(a[1] > 6, a.join()); assert.equal(b[0], 3); const z = await p.evaluate(async () => { await V.set({ layout: 1 }); await still(); return V.state.index; }); assert.equal(z, a[1]); assert.deepEqual(p.errors, []); await p.close();
+});
+test('an arrow key before the first slice is there: the planes still cross in the middle', async () => {
+  const p = await show('/m'); await slow(p); const r = await p.evaluate(async l => { const o = []; for (const layout of ['planes', '1']) { hold('show'); const all = V.open(l, { layout }); await new Promise(r => setTimeout(r, 500)); V.act('key', [], 'ArrowDown'); V.free(); await all; await still(); await V.set({ layout: 'planes' }); await still(); o.push(V.state.point.slice(0, 2)); } return o; }, cts);
+  for (const x of r) assert.ok(Math.hypot(...x) < 3, JSON.stringify(r)); assert.deepEqual(p.errors, []); await p.close();
+});
+test('the magnifier and the words go with the picture when another patient comes into the planes', async () => {
+  const p = await show('/m'); await slow(p); const r = await p.evaluate(async l => {
+    await V.open(l, { layout: 'planes' }); await still(); V.do('loupe'); const q = V.panes[0], c = q.lens.firstChild, lit = () => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; return d.some((v, i) => i % 4 < 3 && v > 0); }; V.act('down', [0, 1, q.W / 2, q.H / 2, 0]); await still(); const o = [q.lens.hidden, lit()], log = new Set();
+    hold('cut'); const s = V.state.stack; V.act('pick', [1 - s]); await seen(() => V.say.hidden && V.state?.stack === 1 - s); await new Promise(r => setTimeout(r, 80)); o.push(lit(), words(0)[0]); V.free(); await still(); o.push(lit(), /Anna|Bipin/.exec(words(0)[0])[0]); V.act('up', [0, 1, 0]); return o;
+  }, [...anna, ...bipin]); assert.deepEqual(r.slice(0, 4), [false, true, false, '']); assert.equal(r[4], true); assert.match(r[5], /Anna|Bipin/); assert.deepEqual(p.errors, []); await p.close();
+});
+test('a loop runs on while the planes are built, and pressing the series on show does not end the building', async () => {
+  const p = await show('/m'); await slow(p); const r = await p.evaluate(async l => { await V.open('x.dcm'); hold('solid'); const all = V.open(l, { layout: 'planes' }); await early(); V.act('pick', [0]); const a = line().slice(0, 8), seenAt = new Set(); V.do('play'); for (let i = 0; i < 80; i++) { seenAt.add(V.state.index); await new Promise(r => setTimeout(r, 10)); } V.free(); await all; await still(); return [a, seenAt.size > 3, V.state.layout, V.clock && V.beat ? V.bar.querySelector('[data-t=play]').getAttribute('aria-pressed') : '']; }, steps); assert.deepEqual(r.slice(0, 3), ['Building', true, 'planes']); assert.notEqual(r[3], 'true'); assert.deepEqual(p.errors, []); await p.close();
+});
+test('while the planes are built: another series, one view or another patient, and the late planes change nothing', async () => {
+  const p = await show('/m', 1000, 700); await slow(p); const r = await p.evaluate(async (a, b) => {
+    const o = []; await V.open([...a, ...b], { layout: 1 }); await still(); const first = words()[0]; hold('solid'); V.set({ layout: 'planes' }); await early(); o.push(words()[0] === first); V.act('pick', [1]); await seen(() => V.state?.stack === 1 && !V.panes[0].busy); o.push([V.panes.length, words()[0], line()]); V.free(); await still(); o.push([V.panes.length, words()[0], line()]);
+    hold('solid'); V.set({ layout: 'planes' }); await early(); V.set({ layout: 1 }); await seen(() => !line()); o.push([line(), words()[0]]); V.free(); await still(); o.push([V.panes.length, V.state.layout]);
+    hold('solid'); V.set({ layout: 'planes' }); await early(); const next = V.open('x.dcm'); await seen(() => /^Phantom/.test(words()[0]) && !V.panes[0].busy); const x = [words()[0], gray(), line()]; V.free(); await next; await still(); o.push(x, [words()[0], gray(), line()], V.panes.length); return o;
+  }, anna, bipin);
+  assert.equal(r[0], true); for (const x of r.slice(1, 3)) { assert.equal(x[0], 1); assert.match(x[1], /Bipin/); assert.doesNotMatch(x[1], /Anna/); assert.equal(x[2], ''); } assert.equal(r[3][0], ''); assert.match(r[3][1], /Bipin/); assert.deepEqual(r[4], [1, 1]); assert.match(r[5][0], /^Phantom/); assert.deepEqual(r[5], r[6]); assert.equal(r[7], 1); assert.deepEqual(p.errors, []); await p.close();
+});
+test('a place that holds something else is wiped at once, also while its last picture is still being drawn', async () => {
+  const p = await show('/m'); await slow(p); const r = await p.evaluate(async (a, l) => {
+    const o = []; await V.open([...a, ...l], { layout: 1 }); await still(); const lit = () => { const { data: d } = pixels(0); return d.some((v, i) => i % 4 < 3 && v > 0); }; o.push(lit()); hold('draw'); V.act('slide', [0, 70]); await new Promise(r => setTimeout(r, 80)); V.act('pick', [1]); o.push(lit()); await seen(() => V.state?.stack === 1); o.push(lit()); V.free(); await still(); o.push(lit(), words()[0].split(/[\n,]/)[0]);
+    hold('draw'); V.act('slide', [0, 3]); await new Promise(r => setTimeout(r, 80)); const next = V.open('x.dcm'); await seen(() => V.state?.info.width === 400); o.push(lit()); V.free(); await next; await still(); o.push(words()[0].split('\n')[0]); return o;
+  }, anna, bipin); assert.deepEqual(r, [true, false, false, true, 'Bipin', false, 'Phantom Test']); assert.deepEqual(p.errors, []); await p.close();
+});
+test('a damaged middle slice says so in its own place, and the series stays in one view', async () => {
+  const p = await show('/m'), r = await p.evaluate(async l => { await V.open(l, { layout: 'planes' }); await still(); const a = [V.panes.length, words()[0], V.say.hidden, !!V.shadowRoot.querySelector('.flash')]; V.act('slide', [0, 3]); await still(); return [...a, V.state.index]; }, Array.from({ length: 12 }, (_, i) => `bad${i}.dcm`)); assert.equal(r[0], 1); assert.match(r[1], /cut short|damaged/); assert.deepEqual(r.slice(2), [true, true, 3]); assert.deepEqual(p.errors, []); await p.close();
+});
+test('a file that has changed on the disk since it was opened is not called damaged', async () => {
+  const dir = fs.mkdtempSync('/tmp/gone-'), p = await show('/m'), list = anna.map(n => { const f = `${dir}/${n}`; fs.writeFileSync(f, files[n]); return f; }); await p.evaluate(() => V.setAttribute('layout', '1'));
+  await (await p.evaluateHandle(() => V.shadowRoot.querySelector('.opener input'))).uploadFile(...list); await p.waitForFunction(() => V.state); await p.evaluate(() => still()); await new Promise(r => setTimeout(r, 1100)); fs.writeFileSync(list[1], new Uint8Array(9)); fs.rmSync(list[2]); const say = i => p.evaluate(async i => { V.act('slide', [0, i]); await still(); return words()[0]; }, i);
+  for (const i of [1, 2]) assert.match(await say(i), /changed or is gone/); assert.match(await say(3), /^Anna/); fs.rmSync(dir, { recursive: true }); await p.close();
+});
 // ---- Round 7 ----
 test('a series with a left and a right film is not named after one side', async () => {
   const p = await show('/m', 1000, 700), old = [[0x00200060, 'CS', 'R']], l = [shot('sl.dcm', { desc: 'Hand', view: 'AP', side: 'L', more: old }), shot('sr.dcm', { desc: 'Hand', view: 'AP', side: 'R', more: old }, 1), shot('sf.dcm', { desc: 'Foot', view: 'AP', series: 2 })];
@@ -498,6 +575,10 @@ test('a file with fewer pictures than it says tells how many are missing, a whol
   files['video.dcm'] = Buffer.concat([head, Buffer.from('e07f10004f420000fffffffffeff00e000000000feff00e064000000', 'hex'), Buffer.alloc(100, 7), Buffer.from('feffdde000000000', 'hex')]);
   const p = await show('/m'), r = await p.evaluate(async l => { const o = []; for (const f of l) { const r = await V.open(f, { layout: 1 }); await still(); o.push([r.stacks[0].count, r.problems, V.shadowRoot.querySelector('.flash')?.textContent.match(/\d+ of \d+ [^.]*missing|not shown/)?.[0] || '']); } return o; }, ['cutloop.dcm', 'loop.dcm', 'nocount.dcm', 'zero.dcm', ['cutloop.dcm', 'junk.txt'], 'video.dcm']);
   const say = '8 of 20 pictures of this file are missing'; assert.deepEqual(r.slice(0, 4), [[12, [['cutloop.dcm', say + '.', 'partly shown']], say], [12, [], ''], [1, [], ''], [1, [], '']]); assert.deepEqual([r[4][1].length, r[4][2]], [2, 'not shown']); assert.deepEqual(r[5].slice(1), [[], '']); await p.close();
+});
+test('the notice of a cut film loop stays when a page adds files, and goes with the next patient', async () => {
+  const p = await show('/m'), note = () => p.evaluate(() => V.shadowRoot.querySelector('.flash')?.textContent || ''); await p.evaluate(async () => { await V.open('cutloop.dcm'); await still(); }); assert.match(await note(), /pictures of this file are missing/);
+  await p.evaluate(async () => { await V.open('x.dcm', { keep: true }); await still(); }); assert.match(await note(), /pictures of this file are missing/); await p.evaluate(async () => { await V.open('cutloop.dcm', { keep: true }); await still(); }); assert.equal((await note()).match(/are missing/g)?.length, 1); await p.evaluate(async () => { await V.open('x.dcm'); await still(); }); assert.equal(await note(), ''); await p.close();
 });
 test('the day that de-identifying writes is not told as the day of a picture', async () => {
   const src = D.openSync(files[shot('clean0.dcm', { mod: 'OT', date: '20261201', at: null })]).edit({ ContentDate: '20261203', ContentTime: '100000' }), clean = D.openSync(src).deidentify({ key: 'a secret of 16 letters or more', keep: ['StudyDate'] }).bytes;

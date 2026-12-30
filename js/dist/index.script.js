@@ -1,5 +1,5 @@
 /*! 3Bloodicom, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly), tag names from pydicom (MIT) and rules from dicom-anonymizer (BSD-3-Clause, Kitware Europe). The notices are in the file NOTICE. */
-// 3Bloodicom 0.1.0: read, show, measure, convert, change and de-identify DICOM files. Not for diagnosis.
+// 3Bloodicom 0.1.1: read, show, measure, convert, change and de-identify DICOM files. Not for diagnosis.
 // For plain script tags: everything is under window.DICOM
 window.DICOM = (() => {
 // The Blood engine behind the library. One WebAssembly copy serves every call and keeps nothing between

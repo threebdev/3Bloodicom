@@ -13,3 +13,7 @@ The files used: RG1, RG3 and MG1 of the NEMA WG04 compression samples (in pydico
 `xray-29-dec.jsonl` (10 runs) and `ct-29-dec.jsonl` (8 runs) hold every run of 29 December 2026, on the version whose files are in `js/dist`. `node planes.mjs`
 moves three planes with the same number of points for both; its runs are in `planes-29-dec.txt`. `CHROME=/path/to/browser` takes an installed browser, `CORES=0` keeps it to one core.
 `node race.mjs xray-29-dec.jsonl sum` gives the middle values.
+
+`node early.mjs out.jsonl 10 rct rjll rjls mr` times a series that opens in three planes: its first picture, and the finished planes. It needs `early.html` in
+`site`, the version before in `site/prev`, the same CT as JPEG Lossless in `rjll/` (made with `dcmcjpeg +e1`), and in `mr/` an MRI of 160 slices of 192 x 192, made
+into DICOM from OpenNeuro ds000001 (CC0). `early-30-dec.jsonl` holds the 80 runs of 30 December 2026: `prev` is 0.1.0, `us` 0.1.1. `node early.mjs early-30-dec.jsonl sum` gives the middle values.

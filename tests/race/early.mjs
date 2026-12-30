@@ -1,0 +1,9 @@
+// Time from opening to the first picture on screen, and to the three finished planes. node early.mjs out.jsonl rounds set...   PAGES=prev,ours
+import fs from 'fs'; const { serve, launch } = await import('./launch.mjs'); const port = 9500 + process.pid % 90, s = await serve('site', port), [, , out, rounds, ...sets] = process.argv;
+if (rounds === 'sum') { const by = {}; for (const l of fs.readFileSync(out, 'utf8').trim().split('\n')) { const r = JSON.parse(l); (by[r.f + ' ' + r.v] ||= []).push(r); } const mid = a => { a.sort((x, y) => x - y); return `${Math.round((a[a.length - 1 >> 1] + a[a.length >> 1]) / 2)} [${Math.round(a[0])}-${Math.round(a.at(-1))}]`; }; for (const k of Object.keys(by).sort()) console.log(k.padEnd(12), 'first', mid(by[k].map(r => r.first)), ' planes', mid(by[k].map(r => r.planes)), ' n', by[k].length); process.exit(0); }
+const names = (process.env.PAGES || 'prev,us').split(',');
+for (let k = 0; k < +rounds; k++) for (const f of sets) for (let i = 0; i < names.length; i++) { const v = names[(i + k) % names.length], b = await launch(), p = await b.newPage();
+  try { await p.setViewport({ width: 1200, height: 800 }); await p.goto(`http://localhost:${port}/early.html?${v}`); await p.waitForFunction('self.up', { timeout: 20000 });
+    await p.evaluate(async u => { self.F = await Promise.all(u.map(async x => new File([await (await fetch(x)).arrayBuffer()], 'x.dcm'))); }, fs.readdirSync('site/' + f).map(x => `/${f}/${x}`)); await new Promise(r => setTimeout(r, 300));
+    const r = await p.evaluate(() => time(F)); fs.appendFileSync(out, JSON.stringify({ v, f, ...r }) + '\n'); if (process.env.LOUD) console.log(v, f, JSON.stringify(r)); } catch (e) { console.log(v, f, String(e).slice(0, 200)); } await b.close().catch(() => { }); }
+s.close(); process.exit(0);

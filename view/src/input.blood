@@ -223,6 +223,7 @@ fn Viewer.down(mut v: Viewer, k: u64, id: f64, x: f64, y: f64, button: f64) {
     v.panes[k].fingers.retain { f => f.id != id }
     v.panes[k].fingers.push(Finger { id, x, y })
     v.close_menu()
+    v.measuring()
     if v.panes[k].fingers.len() == 2 {
         if v.panes[k].drag is .Some(d) { if d.grip is .Handle { m, fresh, .. } { if fresh > 0 { v.drop_mark(k, m) } } }
         v.out.order_at("lens", k)
@@ -556,6 +557,7 @@ fn Viewer.do(mut v: Viewer, t: str) {
     if t != "presets" && t != "thick" { v.close_menu() }
     if tool_of(t) is .Some(tool) {
         v.tool = tool
+        v.measuring()
         v.buttons()
         return
     }
@@ -862,7 +864,10 @@ fn Viewer.set(mut v: Viewer, what: str, nums: [f64]) {
     } else if name == "flip" {
         v.panes[k].flip = x != 0.0
     } else if name == "tool" {
-        if tool_of(value) is .Some(t) { v.tool = t }
+        if tool_of(value) is .Some(t) {
+            v.tool = t
+            v.measuring()
+        }
     } else if name == "point" && nums.len() >= 3 {
         v.point = .Some([nums[0], nums[1], nums[2]])
         if v.panes[k].stack is .Some(s) {
@@ -876,7 +881,7 @@ fn Viewer.set(mut v: Viewer, what: str, nums: [f64]) {
     }
     v.buttons()
     // The other wishes fetch a slice, and are painted when it comes.
-    if v.building.is_none() && name != "index" && name != "stack" && name != "layout" { v.paint_all() }
+    if (v.building.is_none() || !v.cutting()) && name != "index" && name != "stack" && name != "layout" { v.paint_all() }
 }
 
 /// Everything opened before is gone.
@@ -884,6 +889,8 @@ fn Viewer.clear(mut v: Viewer) {
     v.stop()
     v.close_menu()
     v.building = .None
+    v.late = .None
+    v.sliding = false
     v.built = 0
     v.solid_off()
     v.flash("", false)
@@ -910,7 +917,10 @@ fn Viewer.clear(mut v: Viewer) {
         p.drag = .None
     }
     // A finger may be holding the magnifier over the study that goes.
-    for k in 0..v.panes.len() { v.out.order_at("lens", k) }
+    for k in 0..v.panes.len() {
+        v.out.order_at("lens", k)
+        v.wipe(k)
+    }
     v.buttons()
     v.paint_all()
 }
@@ -1011,7 +1021,11 @@ pub fn Viewer.call(mut v: Viewer, what: str, nums: [f64], rest: [u8]) {
     } else if what == "down" && ok {
         v.down(k, x[1], x[2], x[3], x[4])
     } else if what == "up" && ok {
+        v.sliding = false
         v.up(k, x[1], x[2])
+        // The planes that waited for the last finger.
+        let kept = std.mem.replace(mut v.late, .None)
+        if kept is .Some(l) { v.solid_ready(l.0, l.1) }
     } else if what == "wheel" && ok {
         v.wheel(k, x[1], x[2], x[3], x[4] != 0.0, x[5] != 0.0)
     } else if what == "frame" && ok {
@@ -1050,7 +1064,12 @@ pub fn Viewer.call(mut v: Viewer, what: str, nums: [f64], rest: [u8]) {
     } else if what == "progress" {
         // Of a block (its ticket comes along) only while that very block is waited for.
         let block = x[1].to_u64()
-        if block == 0 || (v.building.is_some() && block == v.built) { v.say("${if block > 0 { "Building the three planes" } else { "Opening" }}… ${fixed(x[0] * 100.0, 0)}%", false) }
+        if block == 0 {
+            v.say("Opening… ${fixed(x[0] * 100.0, 0)}%", false)
+        } else if v.building.is_some() && block == v.built {
+            v.far = (x[0] * 100.0).to_u64()
+            v.hint()
+        }
     } else if what == "opening" {
         v.clear()
         v.say(if x[0] > 1.0 { "Opening ${fixed(x[0], 0)} files…" } else { "Opening…" }, false)
@@ -1064,6 +1083,8 @@ pub fn Viewer.call(mut v: Viewer, what: str, nums: [f64], rest: [u8]) {
         v.start_with(text)
     } else if what == "focus" {
         v.focus(k, false)
+    } else if what == "hold" {
+        v.sliding = true
     } else if what == "slide" && ok {
         if v.panes[k].axis is .Some(a) { v.along(a, x[1]) } else { v.seek(k, x[1].to_i64()) }
     } else if what == "do" {

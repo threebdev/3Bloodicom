@@ -52,7 +52,7 @@ class Place {
     const on = (t, f, o) => el.addEventListener(t, f, o), act = (what, ...n) => v.act(what, [this.k, ...n]);
     const at = e => { if (this.measure()) v.act('resized'); const r = el.getBoundingClientRect(); return [(e.clientX - r.left) * this.dpr, (e.clientY - r.top) * this.dpr]; };
     this.slide.oninput = () => act('slide', +this.slide.value);
-    on('pointerdown', e => { if (e.target === this.slide) return; try { el.setPointerCapture(e.pointerId); } catch { } act('down', e.pointerId, ...at(e), e.button); });
+    on('pointerdown', e => { if (e.target === this.slide) return void act('hold'); try { el.setPointerCapture(e.pointerId); } catch { } act('down', e.pointerId, ...at(e), e.button); });
     on('pointermove', e => act('move', e.pointerId, ...at(e), e.pointerType === 'mouse' && e.target !== this.slide ? 1 : 0, e.timeStamp));
     on('pointerleave', e => { if (e.pointerType === 'mouse') act('left'); });
     for (const t of ['pointerup', 'pointercancel']) on(t, e => act('up', e.pointerId, performance.now()));
@@ -74,7 +74,7 @@ class Place {
     await this.v.job(async () => {
       while (this.again && this.k >= 0) {
         this.again = false; this.measure(); const how = this.v.act('frame', [this.k]);
-        if (how) put(this.cv, await this.v.want(how.do, how), how.width, how.height); else if (how !== false) this.cv.width = this.cv.width;
+        if (how) { const { turn } = this, px = await this.v.want(how.do, how); if (turn === this.turn) put(this.cv, px, how.width, how.height); } else if (how !== false) this.cv.width = this.cv.width;
         if (this.k >= 0) this.v.act('painted', [this.k]);
       }
     }, e => orders.say(this.v, e.message, true));
@@ -82,7 +82,7 @@ class Place {
   }
   async magnify(...spot) {
     this.spot = spot; if (this.near) return; this.near = true;
-    await this.v.job(async () => { for (let s; (s = this.spot) && this.k >= 0;) { this.spot = null; const how = this.v.act('lens_frame', [this.k, ...s]); const px = how && await this.v.want(how.do, how), c = this.lens.firstChild; if (how && !this.lens.hidden) put(c, px, how.width, how.height); else if (how !== false) blank(c); } }, () => { });
+    await this.v.job(async () => { for (let s; (s = this.spot) && this.k >= 0;) { this.spot = null; const how = this.v.act('lens_frame', [this.k, ...s]), { turn } = this, px = how && await this.v.want(how.do, how), c = this.lens.firstChild; if (turn !== this.turn) continue; if (how && !this.lens.hidden) put(c, px, how.width, how.height); else if (how !== false) blank(c); } }, () => { });
     this.near = false;
   }
 }
@@ -94,9 +94,10 @@ const orders = {
     while (v.panes.length < n) { const p = new Place(v); v.panes.push(p); v.grid.append(p.el); v.watch?.observe(p.el); }
     v.grid.className = 'panes ' + ['', '', 'two', 'three', 'four', '', 'six'][n]; v.all.classList.toggle('many', n > 1); for (const p of v.panes) p.measure();
   },
+  wipe(v, k) { const p = v.panes[k]; if (!p) return; p.turn = {}; blank(p.cv); blank(p.lens.firstChild); p.over.innerHTML = ''; for (const h of p.hud) h.textContent = ''; }, // This place holds something else now: what it showed goes at once, and what is still being drawn for it is not put up
   on(v, k) { v.active = v.panes[k]; v.panes.forEach((p, i) => p.el.classList.toggle('on', i === k)); },
   show(v, k, ticket, stack, index) { v.job(async () => { const r = await v.want('show', { stack, index }); v.act('shown', [k, ticket, ...r.nums], r.texts); }, e => v.act('not_shown', [k, ticket], e.message)); },
-  solid(v, ticket, stack, index) { v.job(async () => { await v.want('solid', { stack }, p => v.act('progress', [p, ticket])); const r = await v.want('show', { stack, index }); v.act('solid_ready', [0, ticket, ...r.nums], r.texts); }, e => v.act('solid_failed', [0, ticket], e.message)); },
+  solid(v, ticket, stack, index) { v.blocks++; v.job(async () => { await v.want('solid', { stack }, p => v.act('progress', [p, ticket])); const r = await v.want('show', { stack, index }); v.act('solid_ready', [0, ticket, ...r.nums], r.texts); }, e => v.act('solid_failed', [0, ticket], e.message), () => v.blocks--); },
   paint(v, k) { v.panes[k]?.paint(); },
   probe(v, k, id, how) { v.job(async () => { const r = await v.want(how.do, how); v.act('probed', r == null ? [k, id] : [k, id, r]); }, () => v.act('probed', [k, id])); },
   svg(v, k, box, lines) { const o = v.panes[k]?.over; if (o) { o.setAttribute('viewBox', box); o.innerHTML = lines; } }, // numbers and units only, no words from files
@@ -125,7 +126,7 @@ const orders = {
     });
   },
   menu(v, names, now) { v.menu.hidden = !names; v.menu.replaceChildren(...(names || []).map((t, i) => { const b = text('button', t); if (now != null) b.setAttribute('aria-pressed', i === now); b.onclick = () => v.act('menu', [i]); return b; })); },
-  say(v, t, bad) { v.say.hidden = t == null; const m = v.say.querySelector('.msg'); m.textContent = t ?? ''; m.classList.toggle('bad', !!bad); },
+  say(v, t, bad, thin) { v.say.hidden = t == null; v.say.classList.toggle('thin', !!thin); const m = v.say.querySelector('.msg'); m.textContent = t ?? ''; m.classList.toggle('bad', !!bad); },
   flash(v, t, stays) {
     if (t == null) { for (const n of v.shadowRoot.querySelectorAll('.flash')) n.remove(); return; }
     const n = document.createElement('div'), b = text('button', t); n.className = 'menu flash'; b.onclick = () => n.remove(); n.append(b); v.menu.after(n); if (!stays) setTimeout(() => n.remove(), 15000);
@@ -139,7 +140,7 @@ const orders = {
   told(v, t) { const e = v.shadowRoot.querySelector('.told'); v.hint ??= e.textContent; e.textContent = t || v.hint; }, // Nothing special to say: what the box is for
   timer(v, ms) {
     clearTimeout(v.clock); const mine = v.beat = {}; if (!ms) return; let due = performance.now() + ms;
-    const tick = async () => { if (v.beat !== mine) return; v.act('tick'); await v.idle(); if (v.beat !== mine) return; due = Math.max(due + ms, performance.now()); v.clock = setTimeout(tick, due - performance.now()); }; v.clock = setTimeout(tick, ms);
+    const tick = async () => { if (v.beat !== mine) return; v.act('tick'); await v.idle(true); if (v.beat !== mine) return; due = Math.max(due + ms, performance.now()); v.clock = setTimeout(tick, due - performance.now()); }; v.clock = setTimeout(tick, ms);
   },
   tell(v, name, detail) { v.tell(name, detail); },
   async save(v) {
@@ -152,7 +153,7 @@ class DicomViewer extends HTMLElement {
   static get observedAttributes() { return ['src', 'bare', 'no-open', 'hide-patient']; }
   constructor() {
     super(); const root = this.attachShadow({ mode: 'open' }), q = s => root.querySelector(s); root.innerHTML = PAGE;
-    Object.assign(this, { era: 0, panes: [], thumbs: [], queue: [], jobs: 0, waiting: [], pending: Promise.resolve(), all: q('.all'), grid: q('.panes'), menu: q('.menu'), say: q('.say'), side: q('aside'), strip: q('.strip'), bar: q('footer'), views: q('.views') });
+    Object.assign(this, { era: 0, panes: [], thumbs: [], queue: [], jobs: 0, blocks: 0, waiting: [], pending: Promise.resolve(), all: q('.all'), grid: q('.panes'), menu: q('.menu'), say: q('.say'), side: q('aside'), strip: q('.strip'), bar: q('footer'), views: q('.views') });
     q('.opener input').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) this.open(f).catch(() => { }); };
     this.views.onclick = e => { const l = e.target.dataset.l; if (l) this.act('set', [+l || 0], 'layout=' + l); };
     this.all.addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (b) this.act('do', [], b.dataset.t); });
@@ -241,8 +242,8 @@ class DicomViewer extends HTMLElement {
   /** The same for the page: it gets an error that it can read. */
   async fetched(what, msg) { try { return await this.want(what, msg); } catch (e) { throw e === GONE ? Object.assign(new Error('Other files have been opened meanwhile.'), { gone: true }) : e; } }
   /** Count work under way, so that `idle` knows when everything asked for is on the screen. */
-  async job(fn, failed) { this.jobs++; try { await fn(); } catch (e) { if (e !== GONE && this.desk) failed(e); } finally { if (!--this.jobs) for (const f of this.waiting.splice(0)) f(); } }
-  async idle() { while (this.jobs) await new Promise(r => this.waiting.push(r)); }
+  async job(fn, failed, after) { this.jobs++; try { await fn(); } catch (e) { if (e !== GONE && this.desk) failed(e); } finally { after?.(); if (--this.jobs <= this.blocks) for (const f of this.waiting.splice(0)) f(); } }
+  async idle(slices = false) { while (this.jobs > (slices ? this.blocks : 0)) await new Promise(r => this.waiting.push(r)); }
   /** Small pictures, one at a time, after the large ones. */
   async draw() {
     if (this.drawing) return; this.drawing = true;

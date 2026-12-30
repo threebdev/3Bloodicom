@@ -14,7 +14,7 @@ The engine and everything the viewer decides are Blood. A thin layer of JavaScri
 
 *Brain MRI from CPTAC-LUAD, The Cancer Imaging Archive, [doi 10.7937/k9/tcia.2018.pat12tbs](https://doi.org/10.7937/k9/tcia.2018.pat12tbs), CC BY 4.0.*
 
-**Not for diagnosis.** This is not a certified medical device. Version 0.1.0, the first public one.
+**Not for diagnosis.** This is not a certified medical device. Version 0.1.1.
 
 Download [`js/dist/viewer.script.js`](js/dist/viewer.script.js), save this page beside it and open it. No server is needed; the Open button takes your files:
 
@@ -87,6 +87,8 @@ scanner gave, and opens T1, T1 with contrast, T2 and FLAIR (or the CT phases) si
   for the picture, and the words on brightness and zoom give way to the patient's name. Lines need a finger or a mouse, not the keyboard, and Clear takes all lines on a picture, not one. When other files are opened
   while many are still being read, the first ones are worked off before the new ones come.
   The event `dicom-measure` can tell a page a wrong length in two rare cases (docs/API.md); the screen and `viewer.state` are right.
+  A turn or mirror chosen on the first slice is undone when the three planes come. From the planes of a series without a position reference the way back leads to
+  the middle slice. While slices change quickly, the slice number and the brightness words can stand one drawing ahead of the picture.
   With Slab on and a phone held sideways, the name of the slab can lie partly on the slider of the two small planes.
 
 ## What it reads
@@ -116,7 +118,7 @@ clear error, not a wrong picture. A file of many pictures that was cut short ope
   Every one ended in a picture or a clear error. The slowest, made from a 14 MB file, took about 6 seconds for reading, drawing, changing and cleaning together.
 - **Reviews:** a first review found 60 faults, 24 of them serious, a second one 18, 4 of them serious, a third one 17, 3 of them serious, a fourth one 12, 1 of them serious, a fifth one 10, 2 of them serious, a sixth one 12, 1 of them serious, a seventh one 10, 1 of them serious, an eighth one 6, a ninth one 4 and a tenth one 16, none of them serious. The tenth one also pressed
   every button at five screen sizes, with mouse, finger and keyboard. An eleventh one looked only at the changes since and found 10, 1 of them serious, an old one;
-  the check of its fixes found 3 more, none serious.
+  the check of its fixes found 3 more, none serious. A twelfth one looked at the changes for 0.1.1 and found 9, none serious.
   Each serious one now has its own test.
 - **Screen:** the picture on screen, the exported PNG and the library agree in every pixel, in Chromium and in WebKitGTK (the
   engine family of Safari). A reviewer ran the viewer's tests of an earlier version in Firefox: 31 of 32 pass, the other one stops on the test's own
@@ -172,6 +174,16 @@ in the order they come, open one of them and sort nothing.
 Moving three planes: here they fill twice as many points in this race (957,000 against 480,000), and Cornerstone3D reports a step before its pictures are
 finished, as drawing made for graphics cards does. With the same number of points, and every step counted until its pictures can be read, it takes 26 ms here
 and 43 ms there on this machine without a graphics card (middle of 5 openings each; 5 more gave 25 and 38).
+A lone CT or MRI opens in three planes. Since 0.1.1 its middle slice is there first, in use while the planes are built. Milliseconds from choosing the
+files, middle of 10 runs each, turn about, Chromium on the same machine:
+
+| Opening in three planes | First picture, 0.1.0 | First picture, 0.1.1 | Three planes, 0.1.0 | Three planes, 0.1.1 |
+|---|---:|---:|---:|---:|
+| CT, 127 slices, not compressed | 477 | **199** | 492 | 471 |
+| CT, 127 slices, JPEG Lossless | 658 | **193** | 672 | 676 |
+| CT, 127 slices, JPEG-LS | 1,228 | **196** | 1,244 | 1,214 |
+| MRI, 160 slices, not compressed | 302 | **175** | 313 | 324 |
+
 The scripts are in `tests/race`.
 
 ### Someone else's test

@@ -64,6 +64,13 @@ pub struct Viewer {
     cut_inv: bool
     /// The block that is being built.
     building: Option<u64>
+    // How far the block is, in whole percent, and the planes that are ready while a finger is still at work on the slice.
+    far: u64
+    late: Option<(Vec<f64>, Vec<u8>)>
+    // Somebody has begun to measure on a slice: the planes must not take it away.
+    stay: bool
+    // The slider of a slice is held.
+    sliding: bool
     home: Option<Home>
     hide: bool
     side: bool
@@ -113,7 +120,7 @@ priv fn tool_of(s: str) -> Option<Tool> {
 pub fn Viewer.new() -> Viewer {
     let v = Viewer {
         series: [], panes: [], active: 0, tool: .Light, slab: 0, marks_on: true, link: true, fitted: true, point: .None, space: "", looks: [], notes: [], cut_notes: [[], [], []], known: [], menu: .None, offered: []
-        playing: false, after: .Nothing, ticket: 0, built: 0, probes: 0, solid: 0, grid: .None, cut_voi: bloodicom.Voi {}, cut_inv: false, building: .None, home: .None, hide: false, side: false, people: [], names: [], films: [], told_of: .None, missed: (0.0, ""), bar: std.bytes.Bytes.new(), out: Out.new()
+        playing: false, after: .Nothing, ticket: 0, built: 0, probes: 0, solid: 0, grid: .None, cut_voi: bloodicom.Voi {}, cut_inv: false, building: .None, far: 0, late: .None, stay: false, sliding: false, home: .None, hide: false, side: false, people: [], names: [], films: [], told_of: .None, missed: (0.0, ""), bar: std.bytes.Bytes.new(), out: Out.new()
     }
     v.panes.push(Pane {})
     v
@@ -682,6 +689,13 @@ fn Viewer.focus(mut v: Viewer, k: u64, force: bool) {
     }
 }
 
+/// A place that holds something else from now on loses its picture, its magnifier, its lines and its words at once.
+fn Viewer.wipe(mut v: Viewer, k: u64) {
+    v.panes[k].hud = std.bytes.Bytes.new()
+    v.panes[k].drawn = ""
+    v.out.order_at("wipe", k)
+}
+
 fn Viewer.layout(mut v: Viewer, n: u64) {
     while v.panes.len() > n { let _ = v.panes.pop() catch { _ => break } }
     while v.panes.len() < n { v.panes.push(Pane {}) }
@@ -715,7 +729,8 @@ fn Viewer.open(mut v: Viewer, k: u64, s: u64, i: u64) {
             v.panes[k].inv = l.inv
         }
         v.panes[k].own = false
-        // The old series' picture must not be drawn, measured or saved as one of the new series.
+        // The old series' picture must not be seen, drawn, measured or saved as one of the new series.
+        v.wipe(k)
         v.panes[k].pic = .None
         v.panes[k].broken = ""
         v.panes[k].real = .None
@@ -781,7 +796,7 @@ fn Viewer.not_shown(mut v: Viewer, k: u64, why: str) {
     v.panes[k].broken = why.clone()
     v.panes[k].real = .None
     let alone = v.panes.len() == 1 && v.panes[k].stack is .Some(s) && v.series[s].count == 1
-    v.say(if alone { why } else { "" }, true)
+    if alone { v.say(why, true) } else { v.hint() }
     v.paint(k)
     if v.panes[k].index != v.panes[k].asked {
         v.ask(k)
@@ -837,7 +852,7 @@ fn Viewer.shown(mut v: Viewer, k: u64, ticket: u64, nums: [f64], rest: [u8]) {
     v.panes[k].broken = ""
     v.panes[k].shown = i
     if k == v.active && v.menu == .Some(.Presets) && v.offers_others() { v.close_menu() }
-    v.say("", false)
+    v.hint()
     v.paint(k)
     if v.panes[k].index != i {
         v.ask(k)
@@ -953,7 +968,7 @@ fn Viewer.follow(mut v: Viewer, k: u64, view: bool) {
         let p = at
         if old is .Some(o) {
             p = add(o, n, bloodicom.dot(add(at, o, -1.0), n))
-        } else if v.panes[k].pic is .Some(c) { p = v.series[s].body(i, c.w.to_f64() / 2.0, c.h.to_f64() / 2.0) }
+        } else { p = v.series[s].body(i, v.series[s].w.to_f64() / 2.0, v.series[s].h.to_f64() / 2.0) }
         v.point = .Some(p)
         v.space = v.series[s].space.clone()
     }
@@ -1004,6 +1019,8 @@ fn Viewer.arrange(mut v: Viewer, n0: u64, lead: Option<u64>, given: Option<Vec<u
     let id = lead ?? (now ?? 0)
     if n == PLANES {
         if v.series[id].solid {
+            // Building takes a moment. Until then the slices themselves are on show, under their own names: those that are there, or else the middle one.
+            if !was && v.stack(v.active) != .Some(id) { v.arrange(1, .Some(id), .None) }
             v.solid_on(id)
             return
         }
@@ -1036,6 +1053,7 @@ fn Viewer.arrange(mut v: Viewer, n0: u64, lead: Option<u64>, given: Option<Vec<u
             v.panes[i].pic = .None
             v.panes[i].broken = ""
             v.panes[i].ticket = 0
+            v.wipe(i)
             v.paint(i)
             continue
         }
@@ -1065,8 +1083,8 @@ fn Viewer.pick(mut v: Viewer, s: u64) {
         if v.series[s].solid { v.solid_on(s) } else { v.arrange(1, .Some(s), .None) }
         return
     }
-    v.no_block()
     if v.panes[k].stack == .Some(s) { return }
+    v.no_block()
     v.stop()
     v.open(k, s, v.start(s))
     v.after = .Picked { k }
@@ -1075,13 +1093,16 @@ fn Viewer.pick(mut v: Viewer, s: u64) {
 /// One series cut in three directions around one point, which stays when the series changes.
 fn Viewer.solid_on(mut v: Viewer, s: u64) {
     v.stop()
+    v.stay = false
     if v.building == .Some(s) { return }
     if v.cutting() && v.solid == s {
         v.no_block()
         return
     }
-    v.say("Building the three planes…", false)
     v.building = .Some(s)
+    v.far = 0
+    v.late = .None
+    v.hint()
     v.ticket += 1
     v.built = v.ticket
     v.out.list()
@@ -1093,6 +1114,33 @@ fn Viewer.solid_on(mut v: Viewer, s: u64) {
 }
 
 /// Whatever is being built is not wanted any more.
+/// Whoever takes a tool that draws lines while planes are being built stays on the slice.
+fn Viewer.measuring(mut v: Viewer) { if v.building.is_some() && !v.cutting() && (v.tool is .Length | .Angle) { v.stay = true } }
+
+/// What is said while a block is being built. Three planes are covered, because their old block is gone. Slices stay in sight and in
+/// use, with a small line over them; before the first one is there, what was said stays.
+fn Viewer.hint(mut v: Viewer) {
+    if v.building.is_none() {
+        v.say("", false)
+        return
+    }
+    let seen = false
+    for p in v.panes { if p.pic.is_some() || p.broken != "" { seen = true } }
+    if !v.cutting() && !seen { return }
+    let t = "Building the three planes… ${v.far}%"
+    if v.cutting() { v.say(t, false) } else { v.line(t) }
+}
+
+/// A small line over the picture, until the next slice.
+priv fn Viewer.line(mut v: Viewer, t: str) {
+    v.out.list()
+    v.out.str("say")
+    v.out.str(t)
+    v.out.yes(false)
+    v.out.yes(true)
+    v.out.end()
+}
+
 fn Viewer.no_block(mut v: Viewer) {
     if v.building.is_none() { return }
     v.building = .None
@@ -1102,15 +1150,21 @@ fn Viewer.no_block(mut v: Viewer) {
 }
 
 fn Viewer.solid_failed(mut v: Viewer, why: str) {
-    let .Some(s) = v.building else { return }
+    if v.building.is_none() { return }
     v.no_block()
     v.flash(why, false)
-    if v.panes[v.active].pic.is_none() { v.arrange(1, .Some(s), .None) }
 }
 
 fn Viewer.solid_ready(mut v: Viewer, nums: [f64], rest: [u8]) {
     let .Some(s) = v.building else { return }
     if nums.len() < 11 || nums[1].to_u64() != v.built { return }
+    // Nothing is taken from under a finger: the planes come when it is lifted.
+    for p in v.panes {
+        if p.axis.is_none() && (p.fingers.len() > 0 || v.sliding) {
+            v.late = .Some((nums.to_vec(), rest.to_vec()))
+            return
+        }
+    }
     let .Some(pic) = picture_from(nums, rest) else {
         v.solid_failed("The picture could not be read.")
         return
@@ -1119,7 +1173,15 @@ fn Viewer.solid_ready(mut v: Viewer, nums: [f64], rest: [u8]) {
         v.solid_failed(e.message())
         return
     } }
+    if v.stay && !v.cutting() {
+        v.no_block()
+        v.line("The three planes are ready: press 3 planes")
+        return
+    }
     v.building = .None
+    v.stop()
+    v.close_menu()
+    v.after = .Nothing
     let was = v.cutting()
     if !was {
         let list: Vec<u64> = []
@@ -1151,6 +1213,7 @@ fn Viewer.solid_ready(mut v: Viewer, nums: [f64], rest: [u8]) {
         v.tool = .Cross
     }
     for k in 0..3u64 {
+        v.wipe(k)
         v.cut_notes[k] = []
         if !was {
             v.panes[k].reset()

@@ -510,6 +510,23 @@ test "a block that nobody waits for any more is not taken" {
     assert !v.cutting()
 }
 
+test "while a block is built the middle slice is on show, and what is said does not cover it" {
+    let v = study()
+    tell(mut v, "start", [], "planes")
+    let t = v.built
+    assert v.building.is_some() && !v.cutting() && v.panes.len() == 1 && v.panes[0].asked == v.series[v.panes[0].stack ?? 9].count / 2
+    // Nothing is on show yet, so what was said before stays.
+    assert !said(mut v).contains("Building")
+    tell(mut v, "progress", [0.25, t.to_f64()], "")
+    assert !said(mut v).contains("Building")
+    deliver(mut v, 0)
+    assert said(mut v).contains("Building the three planes… 25%\",false,true]")
+    tell(mut v, "progress", [0.5, t.to_f64() + 1.0], "")
+    assert !said(mut v).contains("50%") && v.panes[0].pic.is_some()
+    tell(mut v, "opening", [1.0], "")
+    assert v.building.is_none() && v.panes[0].pic.is_none()
+}
+
 test "a new series starts with nothing of the old one" {
     let v = study()
     tell(mut v, "start", [], "1")

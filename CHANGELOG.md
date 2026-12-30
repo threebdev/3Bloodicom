@@ -1,5 +1,16 @@
 # Changes
 
+## 0.1.1, 30 December 2026
+
+- A CT or MRI that opens in three planes shows its middle slice at once, under its own name and number. It can be scrolled, measured and brightened while the
+  planes are built; a small line says how far they are. The planes then meet where you have gone, and wait while a finger, the mouse or the slider is still at work. Whoever takes Length or Angle meanwhile stays on
+  the slice, and the planes come at a press on 3 planes.
+- A place that gets another series, patient or view is wiped at once. Before, when the engine was slow, the last picture could stay for a moment under the new words. The magnifier is wiped with it.
+- An arrow key pressed before the first slice is there no longer sends the planes to the corner of the picture. A loop runs on while the planes are built.
+- The notice that pictures of a cut film loop are missing stays when a page adds files (`keep: true`), and `problems` names that file again.
+- A file that has changed or gone since it was opened says so, instead of being called damaged.
+- `workspace.blood` names the version of Blood, 0.0.25.
+
 ## 0.1.0, 29 December 2026
 
 First version: reading, decoding, windows, lengths with their source, PNG and JPEG, changing tags, removing patient
