@@ -174,6 +174,25 @@ finished, as drawing made for graphics cards does. With the same number of point
 and 43 ms there on this machine without a graphics card (middle of 5 openings each; 5 more gave 25 and 38).
 The scripts are in `tests/race`.
 
+### Someone else's test
+
+LittleStone ([@littlpeter](https://x.com/littlpeter)), who builds a viewer on Cornerstone3D, timed both and [shared the results](https://x.com/littlpeter/status/2138241929678905364) on 30 December 2026. Quoted with permission. We did not run this test, and its script is private.
+
+Milliseconds from choosing the files to the first picture on screen:
+
+| Single view | 3Bloodicom | LittleStone's Cornerstone3D viewer | Times as fast |
+|---|---:|---:|---:|
+| Chest X-ray, not compressed | **78** | 159 | 2.0 |
+| Chest X-ray, JPEG Lossless | **103** | 327 | 3.2 |
+| Chest X-ray, JPEG-LS | **202** | 369 | 1.8 |
+| Chest X-ray, JPEG 2000 | **284** | 924 | 3.3 |
+| Limb X-ray, not compressed | **76** | 153 | 2.0 |
+| CT, 200 slices, not compressed | **178** | 274 | 1.5 |
+| CT, 200 slices, JPEG Lossless | **179** | 264 | 1.5 |
+| MRI, 192 slices | **180** | 208 | 1.2 |
+
+Linux server, 8 cores, headless Chrome through Playwright, no graphics card, public anonymized scans, middle of 14 runs (7 cold, 7 warm). With a graphics card the result may differ. On CT, our own test above found the first slice slower than Cornerstone3D: that page sorts nothing, and the two tests used different pages and scans.
+
 ## Helping, licence and credit
 
 Wrong pictures, lengths or sides come first: [tell us](https://github.com/threebdev/3Bloodicom/issues), but never with a patient's file or name. How to work on the code is in
