@@ -1,5 +1,7 @@
 # 3Bloodicom
 
+[![BloodPkg](https://bloodpkg.org/badge/threebdev/3bloodicom.svg)](https://bloodpkg.org/pkg/threebdev/3bloodicom/)
+
 **A fast DICOM library and viewer, written in Blood.**
 
 **[Try it in your browser](https://3bloodicom.threeb.dev)**: your files stay on your device.
