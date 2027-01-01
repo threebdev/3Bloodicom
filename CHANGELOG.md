@@ -1,5 +1,28 @@
 # Changes
 
+## 0.2.0, 1 January 2027
+
+- **Days:** the X-rays of one patient in one place, in the order of their days. **Match** lays them on each other by two spots on the spine that you tap on each film: same place,
+  size and tilt. Lengths stay those of each film. Side by side, matched films zoom and move together.
+- **Add** puts more files to the open ones. The view, spots, lines, scales and brightness stay with their films; before, `open(..., { keep: true })` threw them away.
+- When the files do not tell whether films are of one patient, the viewer asks, says why, and lists each film it means. Where the list is longer than the screen, the yes waits until it was read to its end. The user's word holds for those films only, never for one added later.
+- While a film of a baby is open, films from two studies of any other patient are compared only after that question. Over films that are compared stands the age, by the birth date or
+  the file, and both where they do not go together; the question says such an odd age too.
+- More words for a newborn are known (B/OMEENA, N/B, M/CH, NB1, CHILD and others), and an age of days beside a mother's birth date counts as well,
+  also written as 2D, "2 d" or 048H. A birth date that gives no age, such as one after the film, counts as a possible baby's unless the file shows two years or more.
+- The question can be read to its end with the keyboard, its yes comes within reach when a phone is turned, and a double tap on it leaves no spot on the film.
+- If the engine stops while files are being added, the viewer asks for all files again. Before, the new files could take over the lines of the old ones.
+- A zoom that begins on the end of a line, a finger that the phone takes away, or another film under the finger leaves every line as it was. In 0.1.1 its length could change.
+- The words over a picture have no dark box any more, and fade while a finger is on the picture, so that they hide less of a film on a phone.
+- A third finger during a zoom does nothing, and what a finger was drawing goes when the phone takes that finger away. Before, a line could be left behind.
+- **ZIP files** open like the folder that is in them, without unpacking them first. Locked, split, damaged and too large ones say what they are. `unzip` does it for programs.
+- A large file that is no DICOM file is known by its beginning when several are opened, and not read whole any more.
+- The name, day and number over a picture, and the lines on it, change together with the picture. Before, while slices changed quickly, the number could run ahead by a moment.
+  A slice that is drawn too late, when the next one is there already, is left out. The brightness numbers, and lines after a zoom or a turn, still run ahead by one drawing.
+- From the three planes the way back leads to the slice of the crossing point also without a position reference, and turned as it was. A slider that the page never saw let go of no longer holds
+  the planes back.
+- A short notice takes the place of the one before instead of lying over it.
+
 ## 0.1.1, 30 December 2026
 
 - A CT or MRI that opens in three planes shows its middle slice at once, under its own name and number. It can be scrolled, measured and brightened while the

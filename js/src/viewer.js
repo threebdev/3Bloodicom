@@ -19,6 +19,9 @@ class Mind {
   }
 }
 
+/** The worker ended while files were being added. Its successor holds nothing, so the new files must not join what was there. */
+const EMPTY = 'The files that were open are gone. Please open all of them again.';
+
 /** The engine in a worker, or on this page where workers are not allowed. */
 class Desk {
   constructor() {
@@ -29,9 +32,9 @@ class Desk {
   }
   // Workers can be forbidden by a page's rules. The same code then runs here instead, a little less smoothly.
   home() {
-    if (this.local) return; this.w?.terminate(); this.w = null;
+    if (this.local) return; this.w?.terminate(); this.w = null; this.anew?.();
     this.local = import(URL.createObjectURL(new Blob([WORKER + '\nexport { handle };'], { type: 'text/javascript' })));
-    for (const [id, j] of this.wait) this.local.then(m => m.handle({ ...j.msg, id }, r => this.hear(r)), e => j.no(e));
+    for (const [id, j] of this.wait) if (j.msg.keep) { this.wait.delete(id); j.no(new Error(EMPTY)); } else this.local.then(m => m.handle({ ...j.msg, id }, r => this.hear(r)), e => j.no(e));
   }
   hear(d) { const j = this.wait.get(d.id); if (!j) return; if (d.progress != null) return j.tell?.(d.progress); this.wait.delete(d.id); d.gone || d.error ? j.no(Object.assign(new Error(d.error), { gone: d.gone })) : j.ok(d.done); }
   ask(what, msg = {}, tell) { return new Promise((ok, no) => { const id = ++this.n, m = { ...msg, do: what }; this.wait.set(id, { ok, no, tell, msg: m }); if (this.w) this.w.postMessage({ ...m, id }); else this.local.then(x => x.handle({ ...m, id }, r => this.hear(r)), no); }); }
@@ -52,10 +55,11 @@ class Place {
     const on = (t, f, o) => el.addEventListener(t, f, o), act = (what, ...n) => v.act(what, [this.k, ...n]);
     const at = e => { if (this.measure()) v.act('resized'); const r = el.getBoundingClientRect(); return [(e.clientX - r.left) * this.dpr, (e.clientY - r.top) * this.dpr]; };
     this.slide.oninput = () => act('slide', +this.slide.value);
-    on('pointerdown', e => { if (e.target === this.slide) return void act('hold'); try { el.setPointerCapture(e.pointerId); } catch { } act('down', e.pointerId, ...at(e), e.button); });
+    on('pointerdown', e => { if (e.target === this.slide) return void act('hold'); if (performance.now() < v.deaf) return; /* The second tap of a double tap on an answer */ try { el.setPointerCapture(e.pointerId); } catch { } act('down', e.pointerId, ...at(e), e.button); });
     on('pointermove', e => act('move', e.pointerId, ...at(e), e.pointerType === 'mouse' && e.target !== this.slide ? 1 : 0, e.timeStamp));
     on('pointerleave', e => { if (e.pointerType === 'mouse') act('left'); });
-    for (const t of ['pointerup', 'pointercancel']) on(t, e => act('up', e.pointerId, performance.now()));
+    on('pointerup', e => act('up', e.pointerId, performance.now())); on('pointercancel', e => act('cancel', e.pointerId));
+    const held = on => e => el.classList.toggle('held', on && e.pointerType === 'touch' && e.target !== this.slide && v.bar.querySelector('[data-t=scroll]').getAttribute('aria-pressed') !== 'true'); on('pointerdown', held(true)); on('pointerup', held(false)); on('pointercancel', held(false)); // The words fade under a finger, or they would hide what it points at
     on('contextmenu', e => e.preventDefault());
     on('wheel', e => { e.preventDefault(); const lines = e.deltaMode ? 1 : 0; /* Asked first: Firefox then answers in lines */ act('wheel', ...at(e), e.deltaY, lines, e.ctrlKey ? 1 : 0); }, { passive: false });
     on('dragover', e => { if (e.dataTransfer.types.includes('text/x-series')) e.preventDefault(); });
@@ -74,7 +78,7 @@ class Place {
     await this.v.job(async () => {
       while (this.again && this.k >= 0) {
         this.again = false; this.measure(); const how = this.v.act('frame', [this.k]);
-        if (how) { const { turn } = this, px = await this.v.want(how.do, how); if (turn === this.turn) put(this.cv, px, how.width, how.height); } else if (how !== false) this.cv.width = this.cv.width;
+        if (how) { const { turn } = this, px = await this.v.want(how.do, how); if (turn !== this.turn) { this.again = true; continue; } put(this.cv, px, how.width, how.height); if (this.old) { this.old = false; blank(this.lens.firstChild); } } else if (how !== false) this.cv.width = this.cv.width;
         if (this.k >= 0) this.v.act('painted', [this.k]);
       }
     }, e => orders.say(this.v, e.message, true));
@@ -95,6 +99,7 @@ const orders = {
     v.grid.className = 'panes ' + ['', '', 'two', 'three', 'four', '', 'six'][n]; v.all.classList.toggle('many', n > 1); for (const p of v.panes) p.measure();
   },
   wipe(v, k) { const p = v.panes[k]; if (!p) return; p.turn = {}; blank(p.cv); blank(p.lens.firstChild); p.over.innerHTML = ''; for (const h of p.hud) h.textContent = ''; }, // This place holds something else now: what it showed goes at once, and what is still being drawn for it is not put up
+  late(v, k) { const p = v.panes[k]; if (p) { p.turn = {}; p.old = true; } }, // What is still being drawn for it is of an earlier film or slice
   on(v, k) { v.active = v.panes[k]; v.panes.forEach((p, i) => p.el.classList.toggle('on', i === k)); },
   show(v, k, ticket, stack, index) { v.job(async () => { const r = await v.want('show', { stack, index }); v.act('shown', [k, ticket, ...r.nums], r.texts); }, e => v.act('not_shown', [k, ticket], e.message)); },
   solid(v, ticket, stack, index) { v.blocks++; v.job(async () => { await v.want('solid', { stack }, p => v.act('progress', [p, ticket])); const r = await v.want('show', { stack, index }); v.act('solid_ready', [0, ticket, ...r.nums], r.texts); }, e => v.act('solid_failed', [0, ticket], e.message), () => v.blocks--); },
@@ -110,13 +115,13 @@ const orders = {
     for (const b of v.bar.querySelectorAll('button')) { const t = b.dataset.t; b.hidden = hidden.includes(t); b.setAttribute('aria-pressed', on.includes(t)); b.disabled = dead; }
     v.views.hidden = !views.length; for (const b of v.views.querySelectorAll('button')) { b.hidden = !views.includes(b.dataset.l); b.setAttribute('aria-pressed', b.dataset.l === now); }
   },
-  list(v, all, ask = '') {
+  list(v, all, ask = '', word = false) {
     v.seen.disconnect(); v.thumbs = []; v.strip.hidden = !all.length;
     v.strip.replaceChildren(...all.map(([stack, title, small], i) => {
       const b = v.shadowRoot.querySelector('template.entry').content.firstChild.cloneNode(true); b.dataset.stack = stack; b.title = b.querySelector('b').textContent = title; b.querySelector('small').textContent = small;
       b.onclick = () => v.act('pick', [i]); b.ondragstart = e => { e.dataTransfer.setData('text/x-series', String(i)); e.dataTransfer.effectAllowed = 'copy'; }; v.seen.observe(b); return b;
     }));
-    if (ask) v.strip.append(Object.assign(text('p', ask), { className: 'ask' })); // Drawn first, see viewer.css
+    if (ask) v.strip.append(Object.assign(text(word ? 'button' : 'p', ask), { className: 'ask', onclick: word ? () => v.act('unvouch') : null })); // Drawn first, see viewer.css
   },
   mark(v, now, shown) {
     v.strip.querySelectorAll('button').forEach((b, i) => {
@@ -129,7 +134,14 @@ const orders = {
   say(v, t, bad, thin) { v.say.hidden = t == null; v.say.classList.toggle('thin', !!thin); const m = v.say.querySelector('.msg'); m.textContent = t ?? ''; m.classList.toggle('bad', !!bad); },
   flash(v, t, stays) {
     if (t == null) { for (const n of v.shadowRoot.querySelectorAll('.flash')) n.remove(); return; }
-    const n = document.createElement('div'), b = text('button', t); n.className = 'menu flash'; b.onclick = () => n.remove(); n.append(b); v.menu.after(n); if (!stays) setTimeout(() => n.remove(), 15000);
+    const n = document.createElement('div'), b = text('button', t), all = () => v.shadowRoot.querySelectorAll('.flash'); n.className = 'menu flash'; if (!stays) { for (const o of all()) if (o.matches('.brief')) o.remove(); n.classList.add('brief'); } b.onclick = () => n.remove(); n.append(b); (!stays && [...all()].pop() || v.menu).after(n); // A short one lies on top of one that stays
+    if (!stays) setTimeout(() => n.remove(), 15000);
+  },
+  /** A question that only its own buttons answer. */
+  question(v, t) {
+    for (const o of v.shadowRoot.querySelectorAll('.query')) o.remove(); if (!t) return; const n = document.createElement('div'); n.className = 'menu flash query'; n.setAttribute('role', 'alertdialog'); n.setAttribute('aria-label', t);
+    n.append(text('p', t), ...[['One patient', 'vouch'], ['Not sure', 'unsure']].map(([l, what]) => { const b = text('button', l); b.onclick = () => { n.remove(); v.deaf = performance.now() + 400; v.act(what); }; return b; })); v.menu.after(n);
+    const [p, yes] = n.children, read = () => { const more = p.scrollHeight - p.clientHeight - p.scrollTop > 4; yes.disabled = more; yes.textContent = more ? 'Read on below first' : 'One patient'; if (!more) { p.onscroll = null; size.disconnect(); } }, size = new ResizeObserver(read); p.tabIndex = 0; p.onscroll = read; size.observe(p); read(); // Nobody says yes to a film that the box has cut off
   },
   details(v, lists, scale) {
     const q = s => v.shadowRoot.querySelector(s); if (!lists) { for (const s of ['.who', '.pic', '.scale', '.tags']) q(s).replaceChildren(); v.listing = null; orders.told(v, ''); q('form').reset(); return; }
@@ -154,14 +166,14 @@ class DicomViewer extends HTMLElement {
   constructor() {
     super(); const root = this.attachShadow({ mode: 'open' }), q = s => root.querySelector(s); root.innerHTML = PAGE;
     Object.assign(this, { era: 0, panes: [], thumbs: [], queue: [], jobs: 0, blocks: 0, waiting: [], pending: Promise.resolve(), all: q('.all'), grid: q('.panes'), menu: q('.menu'), say: q('.say'), side: q('aside'), strip: q('.strip'), bar: q('footer'), views: q('.views') });
-    q('.opener input').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) this.open(f).catch(() => { }); };
+    for (const [s, keep] of [['.main', false], ['.add', true]]) q(s + ' input').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) this.open(f, { keep }).catch(() => { }); };
     this.views.onclick = e => { const l = e.target.dataset.l; if (l) this.act('set', [+l || 0], 'layout=' + l); };
     this.all.addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (b) this.act('do', [], b.dataset.t); });
     this.seen = new IntersectionObserver(l => { for (const e of l) if (e.isIntersecting) { this.seen.unobserve(e.target); this.thumbs.push(e.target); this.draw(); } });
     q('form').onsubmit = e => { e.preventDefault(); this.act('calibrate', [+e.target.elements[0].value]); };
     q('details').ontoggle = e => e.target.open && this.tags();
     this.addEventListener('keydown', e => {
-      const from = e.composedPath()[0]; if (e.ctrlKey || e.metaKey || e.altKey || from !== this && from.matches?.('input:not([type=range]),select') || e.key === ' ' && from.tagName === 'BUTTON') return;
+      const from = e.composedPath()[0]; if (e.ctrlKey || e.metaKey || e.altKey || from !== this && (from.matches?.('input:not([type=range]),select') || from.closest?.('.query') && /^(Arrow|Page)/.test(e.key)) || e.key === ' ' && from.tagName === 'BUTTON') return;
       if (this.act('key', [], e.key)) e.preventDefault();
     });
     this.addEventListener('dragover', e => e.preventDefault());
@@ -169,34 +181,38 @@ class DicomViewer extends HTMLElement {
     orders.grid(this, 1); this.ready = module().then(m => { this.mod = m; this.fresh(); }); this.ready.catch(e => orders.say(this, 'This browser could not start the viewer. ' + e.message, true));
   }
   /** Start with nothing open. */
-  fresh() { this.era++; this.queue = []; orders.grid(this, 1); orders.list(this, []); orders.timer(this, 0); this.mind = new Mind(this.mod); for (const p of this.panes) { orders.lens(this, p.k); p.W = 0; p.measure(); } this.act('begin'); this.hide(); }
+  fresh() { this.era++; this.lost = true; this.filled(false); this.queue = []; orders.grid(this, 1); orders.list(this, []); orders.timer(this, 0); this.mind = new Mind(this.mod); for (const p of this.panes) { orders.lens(this, p.k); p.W = 0; p.measure(); } this.act('begin'); this.hide(); }
+  /** Files can be added only to files. */
+  /** A new engine has nothing open and counts from the start, so nothing can be added to what was there. */
+  engine() { if (!this.desk) { this.desk = new Desk(); this.desk.anew = () => { this.lost = true; }; } }
+  filled(on) { this.shadowRoot.querySelector('.add').hidden = !on; }
   hide() { const on = this.hasAttribute('hide-patient'), d = this.shadowRoot.querySelector('details'); d.hidden = on; if (on) d.open = false; d.querySelector('.tags').replaceChildren(); this.act('hide', [on ? 1 : 0]); }
   connectedCallback() {
-    if (!this.hasAttribute('tabindex')) this.tabIndex = -1; this.desk ||= new Desk();
+    if (!this.hasAttribute('tabindex')) this.tabIndex = -1; this.engine();
     this.watch = new ResizeObserver(() => { this.all.classList.toggle('tall', this.clientWidth < 720); for (const p of this.panes) p.measure(); this.act('resized'); }); this.watch.observe(this); for (const p of this.panes) this.watch.observe(p.el);
   }
-  disconnectedCallback() { this.watch?.disconnect(); orders.timer(this, 0); queueMicrotask(() => { if (!this.isConnected) { this.desk?.close(); this.desk = null; if (this.mind) this.fresh(); this.note('Open DICOM files, or drop them here.'); } }); }
+  disconnectedCallback() { this.watch?.disconnect(); orders.timer(this, 0); queueMicrotask(() => { if (!this.isConnected) { this.desk?.close(); this.desk = null; if (this.mind) this.fresh(); this.note('Open DICOM files or a ZIP, or drop them here.'); } }); }
   attributeChangedCallback(name, was, now) {
     if (name === 'src') { if (now && now !== was) this.open(now.trim().split(/\s+/)).catch(() => { }); }
-    else if (name === 'bare') this.all.classList.toggle('bare', now != null); else if (name === 'no-open') this.shadowRoot.querySelector('.opener').hidden = now != null; else this.hide();
+    else if (name === 'bare') this.all.classList.toggle('bare', now != null); else if (name === 'no-open') this.all.classList.toggle('shut', now != null); else this.hide();
   }
 
   // ---- For the page that holds the viewer ----
   /** Show files: File, Blob, ArrayBuffer, Uint8Array or addresses (strings), one or many. */
-  open(list, { keep = false, layout = this.getAttribute('layout') || 'auto' } = {}) {
+  open(list, { keep = false, layout } = {}) {
     const one = typeof list === 'string' || list instanceof URL || list instanceof Blob || list instanceof ArrayBuffer || ArrayBuffer.isView(list), items = one ? [list] : [...list], many = items.length > 1;
     const file = (x, name = '') => x instanceof Blob ? { name: x.name || name, data: x } : { name, data: many ? new Blob([x]) : x }; // Many files: Blobs, which the browser may keep on disk
-    this.drop = null;
+    this.drop = null; let add = false;
     return this.pending = this.pending.catch(() => { }).then(async () => {
       try {
-        await this.ready; this.desk ||= new Desk(); this.era++; this.act('opening', [items.length]);
+        await this.ready; this.engine(); add = keep && !this.lost; const begin = () => { this.era++; this.filled(false); this.act('opening', [items.length, add ? 1 : 0]); }; if (!add) begin(); // What is open stays until everything that is to join it is there
         const sources = []; let k = 0; const todo = items.map((x, i) => [x, i]);
-        await Promise.all(Array.from({ length: 6 }, async () => { for (let j; j = todo.shift();) { const [x, i] = j; if (x instanceof Error) throw x; /* A drop that could not be read: it ends like every opening that fails */ if (typeof x === 'string' || x instanceof URL) { const r = await fetch(x); if (!r.ok) throw new Error(`Could not fetch the picture (${r.status}).`); sources[i] = file(await (many ? r.blob() : r.arrayBuffer()), nameOf(x)); } else sources[i] = file(x); if (++k % 10 === 0) this.note(`Reading ${k} of ${items.length}…`); } }));
-        const { series, problems } = await this.want('load', { sources, keep: keep && !this.lost }, p => this.act('progress', [p])); series.forEach((s, i) => { const n = new Float64Array(s.rows.length + 3); n[0] = i; n[1] = s.channels; n[2] = (s.unsure ? 1 : 0) + (s.placed ? 0 : 2); n.set(s.rows, 3); this.act('series', n, s.texts); });
-        const stacks = this.act('start', [], String(layout)), r = { stacks, problems }; if (!stacks?.length) throw new Error(problems.length === 1 ? problems[0][1] : 'None of these files holds a picture that can be shown.');
-        if (problems.length) this.act('unread', [items.length], problems.map(p => p.map(t => String(t).replace(/[\x1e\x1f]/g, ' ')).join('\x1f')).join('\x1e'));
-        this.lost = false; await this.idle(); this.tell('ready', r); return r;
-      } catch (e) { this.lost = true; if (e === GONE) e = new Error('The viewer was taken off the page while files were opening.'); orders.say(this, e.message, true); this.tell('error', { message: e.message }); throw e; }
+        await Promise.all(Array.from({ length: 6 }, async () => { for (let j; j = todo.shift();) { const [x, i] = j; if (x instanceof Error) throw x; /* A drop that could not be read: it ends like every opening that fails */ if (typeof x === 'string' || x instanceof URL) { const r = await fetch(x); if (!r.ok) throw new Error(`Could not fetch the picture (${r.status}).`); sources[i] = file(await (many ? r.blob() : r.arrayBuffer()), nameOf(x)); } else sources[i] = file(x); if (++k % 10 === 0 && !add) this.note(`Reading ${k} of ${items.length}…`); } }));
+        const keeps = add; if (add && this.lost) throw new Error(EMPTY); if (add) { begin(); add = false; } const { series, problems, total } = await this.want('load', { sources, keep: keeps }, p => this.act('progress', [p])); this.lost = false; series.forEach((s, i) => { const n = new Float64Array(s.rows.length + 3); n[0] = i; n[1] = s.channels; n[2] = (s.unsure ? 1 : 0) + (s.placed ? 0 : 2); n.set(s.rows, 3); this.act('series', n, s.texts); this.act('numbers', s.numbers); });
+        const stacks = this.act('start', [], String(layout || (keeps ? 'stay' : this.getAttribute('layout') || 'auto'))), r = { stacks, problems }; if (!stacks?.length) throw new Error(problems.length === 1 || /ZIP/.test(problems[0]?.[1]) && problems.every(p => p[1] === problems[0][1]) ? problems[0][1] : 'None of these files holds a picture that can be shown.');
+        if (problems.length) this.act('unread', [total], problems.map(p => p.map(t => String(t).replace(/[\x1e\x1f]/g, ' ')).join('\x1f')).join('\x1e'));
+        this.filled(true); await this.idle(); this.tell('ready', r); return r;
+      } catch (e) { if (add) { orders.flash(this, 'Nothing was added. ' + e.message, true); this.tell('error', { message: e.message }); throw e; } this.lost = true; if (e === GONE) e = new Error('The viewer was taken off the page while files were opening.'); orders.say(this, e.message, true); this.tell('error', { message: e.message }); throw e; }
     });
   }
   /** Everything about the picture in the active pane. */
@@ -204,7 +220,7 @@ class DicomViewer extends HTMLElement {
   /** Change it: { layout, stack, index, window, invert, turn, flip, tool, link }. */
   async set(o) {
     const one = async (name, nums = [+o[name]], value = '') => { if (o[name] != null) { this.act('set', nums, `${name}=${value}`); await this.idle(); } }, w = o.window || {};
-    await one('link'); await one('layout', [+o.layout || 0], o.layout); await one('stack'); await one('index'); await one('window', [w.center ?? 0, w.width ?? 1, Math.max(0, ['linear', 'linear-exact', 'sigmoid'].indexOf(w.shape)), w.table ?? 0]); for (const k of ['invert', 'turn', 'flip']) await one(k); await one('tool', [], o.tool); await one('point', o.point);
+    await one('link'); await one('layout', [+o.layout || 0], o.layout); await one('stack'); await one('index'); await one('window', [w.center ?? 0, w.width ?? 1, Math.max(0, ['linear', 'linear-exact', 'sigmoid'].indexOf(w.shape)), w.table ?? 0]); await one('match', (o.match || []).flat()); for (const k of ['invert', 'turn', 'flip']) await one(k); await one('tool', [], o.tool); await one('point', o.point);
   }
   /** The active picture at full size as a Blob, as it looks now (window, invert, turn, mirror), without measurements. */
   async toImage({ type = 'png', quality = 92, bits, overlays = false } = {}) { const how = this.act('export'); if (!how || how.cut) throw new Error('Show a picture first (not a cross-section).'); return new Blob([await this.fetched('export', { ...how, type, quality, bits, overlays })], { type: 'image/' + type }); }

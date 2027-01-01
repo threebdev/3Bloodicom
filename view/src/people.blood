@@ -20,6 +20,13 @@ fn no_name(name: str) -> bool {
     false
 }
 
+/// Does a part of `t` begin with `x`? "PATEL B/OMEENA" has one with "b/o", "JACOB/OLIVER" has none.
+priv fn begins(t: str, x: str) -> bool {
+    if t.starts_with(x) { return true }
+    for c in [" ", "^", ",", "="] { if t.contains("$c$x") { return true } }
+    false
+}
+
 /// A name that says baby. It can stay in the files long after the child has a name of its own, and the birth date beside it may be the
 /// mother's. This list knows some languages only, so the first months do not rest on it, see `Series.known`.
 fn baby_name(name: str) -> bool { nursery(name) || loose(name) }
@@ -31,16 +38,30 @@ priv fn nursery(name: str) -> bool {
     let w = tokens(t)
     let words = " ${joined(w, " ")} "
     // "B/O", "B.O." and "B O" are one and the same: baby of.
-    for x in [" b o ", " b 0 ", " new born ", " recien nacido ", " rn de ", "bébé", "nouveau", " just born "] { if words.contains(x) || t.contains(x) { return true } }
-    for y in w {
+    for x in [" b o ", " b 0 ", " new born ", " recien nacido ", " rn de ", "bébé", "nouveau", " just born ", "બેબી", "નવજાત", "બાળક", "શિશુ", "बेबी", "नवजात", "शिशु", "बालक", "बच्चा", "बच्ची", "બી/ઓ", "बी/ओ"] { if words.contains(x) || t.contains(x) { return true } }
+    // With the signs also where the next word is glued on: "B/OMEENA", "N/B", "M/CH"; and "S/OMEENA" where nothing stands before it.
+    for x in ["b/o", "n/b", "b/b", "m/ch", "f/ch"] { if begins(t, x) { return true } }
+    for x in ["s/o", "d/o"] { if t.starts_with(x) { return true } }
+    for whole in w {
+        // "BB1" and "NB2" are BB and NB.
+        let y = unnumbered(whole)
         // BABYOFMEENA, BABY1, TWIN2 and the like. Twinkle is a name.
-        for x in ["baby", "newborn", "triplet", "neonat", "bebe"] { if y.starts_with(x) { return true } }
-        for x in ["twin", "twins", "twin1", "twin2", "twin3", "twina", "twinb", "neugeborenes", "neugeborener", "babies", "bebi", "infant", "boy", "girl", "male", "female", "bb", "bg", "bo", "bof", "nb", "nn", "fch", "mch", "preemie", "nacido", "nascido", "recien", "navjat", "shishu"] { if y == x { return true } }
+        for x in ["baby", "beby", "newborn", "triplet", "neonat", "bebe"] { if y.starts_with(x) { return true } }
+        for x in ["t1", "t2", "t3", "b1", "b2", "b3"] { if whole == x { return true } }
+        for x in ["twin", "twins", "tw", "twina", "twinb", "child", "baba", "balak", "balika", "beta", "beti", "neugeborenes", "neugeborener", "babies", "bebi", "infant", "boy", "girl", "male", "female", "bb", "bg", "bo", "bof", "nb", "nn", "fch", "mch", "preemie", "nacido", "nascido", "recien", "navjat", "shishu"] { if y == x { return true } }
     }
     // "S/O MEENA" and "SON OF MEENA" have no name of their own, "KUMAR S/O RAMESH" has one.
     for x in [" s o ", " d o ", " c o ", " son of ", " daughter of ", " child of ", " boy of ", " girl of ", " infant of ", " b of "] { if words.starts_with(x) { return true } }
     for x in [" s o ", " d o ", " c o "] { if words.ends_with(x) { return true } }
     false
+}
+
+/// A word without the digits at its end.
+priv fn unnumbered(w: str) -> str {
+    let b = std.bytes.of_str(w)
+    let n = b.len()
+    while n > 0 && b[n - 1] >= '0' && b[n - 1] <= '9' { n -= 1 }
+    w[0..n].clone()
 }
 
 /// Words that a newborn's name holds, and now and then a grown-up's: right in the first two years.
@@ -49,28 +70,40 @@ priv fn loose(name: str) -> bool {
     let words = " ${joined(tokens(t), " ")} "
     for w in [" s o ", " d o ", " c o "] { if words.contains(w) { return true } }
     for w in tokens(t) {
-        for x in ["baba", "child", "son", "daughter", "rn"] { if w == x { return true } }
+        for x in ["son", "daughter", "rn"] { if w == x { return true } }
     }
     false
 }
 
 /// Age in days on the day of the study: from the birth date, or else from the age that the file names.
-fn Series.age(s: Series) -> Option<i64> {
-    if bloodicom.day_number(s.born) is .Some(b) { if bloodicom.day_number(s.date) is .Some(d) { return if d >= b { .Some(d - b) } else { .None } } }
-    if s.born != "" { return .None }
-    s.stated()
+fn Series.age(s: Series) -> Option<i64> { if s.born != "" { since(s.born, s.date) } else { named_age(s.years) } }
+
+priv fn since(born: str, date: str) -> Option<i64> {
+    if bloodicom.day_number(born) is .Some(b) { if bloodicom.day_number(date) is .Some(d) { if d >= b { return .Some(d - b) } } }
+    .None
 }
 
-/// The age that the file names, such as 045Y, in days.
-priv fn Series.stated(s: Series) -> Option<i64> {
-    if s.years.len() != 4 { return .None }
+/// The number in an age such as 045Y, and its unit. Also as some programs write it: 2D, "2 d", 048H, 2 DAYS.
+priv fn age_parts(years: str) -> Option<(i64, u8)> {
     let n: i64 = 0
-    let b = std.bytes.of_str(s.years)
-    for i in 0..3u64 {
-        if b[i] < '0' || b[i] > '9' { return .None }
-        n = n * 10 + (b[i] - '0').to_i64()
+    let digits: u64 = 0
+    let unit: u8 = ' '
+    for c in std.bytes.of_str(lower(years)) {
+        if c >= '0' && c <= '9' {
+            if unit != ' ' || digits == 4 { return .None }
+            n = n * 10 + (c - '0').to_i64()
+            digits += 1
+        } else if c >= 'a' && c <= 'z' {
+            if unit == ' ' { unit = c }
+        } else if c != ' ' { return .None }
     }
-    if b[3] == 'Y' { .Some(n * 365) } else if b[3] == 'M' { .Some(n * 30) } else if b[3] == 'W' { .Some(n * 7) } else if b[3] == 'D' { .Some(n) } else { .None }
+    if digits > 0 && (unit == 'y' || unit == 'm' || unit == 'w' || unit == 'd' || unit == 'h') { .Some((n, unit)) } else { .None }
+}
+
+/// The age that the file names, in days.
+priv fn named_age(years: str) -> Option<i64> {
+    let .Some(a) = age_parts(years) else { return .None }
+    .Some(if a.1 == 'h' { a.0 / 24 } else { a.0 * (if a.1 == 'y' { 365i64 } else if a.1 == 'm' { 30i64 } else if a.1 == 'w' { 7i64 } else { 1i64 }) })
 }
 
 /// A birth date that says something: not one that programs fill in when nobody typed any, which is the first of some January, not older than people get, and not at
@@ -80,7 +113,8 @@ priv fn Series.dated(s: Series) -> bool {
     if s.born == "" { return true }
     if s.born.ends_with("0101") || s.born == "19111111" { return false }
     if d > 43800 { return false }
-    if s.stated() is .Some(a) { if a - d > 730 || d - a > 730 { return false } }
+    if named_age(s.years) is .Some(a) { if a - d > 730 || d - a > 730 { return false } }
+    for f in s.ages { if named_age(f.0) is .Some(a) { if a - d > 730 || d - a > 730 { return false } } }
     true
 }
 
@@ -99,6 +133,89 @@ priv fn Series.numbered(s: Series) -> bool {
 /// In the first four months a name is nobody's own, whatever it is: it may be the mother's. One that says baby is not for two years.
 fn Series.young(s: Series) -> bool { if s.age() is .Some(d) { d < (if baby_name(s.who) { 730i64 } else { 120i64 }) } else { false } }
 
+/// Is this a film of a baby, or of a series with one? By its name, or under two years old by the birth date or by the age that a file names:
+/// any of them will do, since the birth date beside a newborn's film is often the mother's.
+fn Series.shows_baby(s: Series) -> bool {
+    if nursery(s.who) { return true }
+    let ages: Vec<Option<i64>> = [s.age(), named_age(s.years)]
+    for f in s.ages { ages.push(named_age(f.0)) }
+    for a in ages { if a is .Some(d) { if d < 730 { return true } } }
+    false
+}
+
+/// The same for the rule, which counts what may be a baby's film as one: words that grown-ups' names hold as well, where nothing tells an
+/// age, and a birth date that gives none.
+fn Series.is_baby(s: Series) -> bool { s.shows_baby() || (loose(s.who) && s.age().is_none() && named_age(s.years).is_none()) || s.ageless() }
+
+/// A birth date from which no age comes out: later than the study, since a machine's clock was wrong, beside no study date, or not written
+/// as a date. It may be a baby's, unless something else in the file shows two years or more. One without any digit but 0 is none.
+priv fn Series.ageless(s: Series) -> bool {
+    let some = false
+    for c in std.bytes.of_str(s.born) { if c > '0' && c <= '9' { some = true } }
+    if !some || since(s.born, s.date).is_some() { return false }
+    if named_age(s.years) is .Some(a) { if a >= 730 { return false } }
+    for f in s.ages { if named_age(f.0) is .Some(a) { if a >= 730 { return false } } }
+    // The day on which the film was taken, where the file has it.
+    let taken = if s.own.len() == 15 && s.own.starts_with("1") { s.own[1..9].clone() } else { "" }
+    if since(s.born, taken) is .Some(d) { return d < 730 }
+    let born = year_in(s.born)
+    let then = if year_in(s.date) > 0 { year_in(s.date) } else { year_in(taken) }
+    !(born > 0 && then - born > 2)
+}
+
+/// The year in a date, also in 1995, 19950000 or 1995-06-12, but not in 20121995. 0 when there is none.
+priv fn year_in(t: str) -> i64 {
+    let b = std.bytes.of_str(t)
+    if b.len() < 4 { return 0 }
+    let n: i64 = 0
+    for i in 0..4u64 {
+        if b[i] < '0' || b[i] > '9' { return 0 }
+        n = n * 10 + (b[i] - '0').to_i64()
+    }
+    if n < 1900 { 0 } else if b.len() == 4 || b[4] < '0' || b[4] > '9' || t.ends_with("00") || bloodicom.day_number(t).is_some() { n } else { 0 }
+}
+
+/// Ten years or older: a record under which a baby's films can lie. Only for what is said and asked, see `tie`; the rule does not ask for it.
+fn Series.is_grown(s: Series) -> bool { if s.is_baby() { false } else if s.age() is .Some(d) { d >= 3650 } else { false } }
+
+priv fn count_of(n: i64, of: str) -> str { "$n $of${if n == 1 { "" } else { "s" }}" }
+
+priv fn part(t: str, a: u64, b: u64) -> i64 { value(t[a..b].clone()).to_i64() }
+
+/// How old somebody born on `born` is on `date`, by the calendar.
+priv fn lived(born: str, date: str) -> str {
+    let .Some(d) = since(born, date) else { return "" }
+    let months = (part(date, 0, 4) - part(born, 0, 4)) * 12 + part(date, 4, 6) - part(born, 4, 6) - (if part(date, 6, 8) < part(born, 6, 8) { 1i64 } else { 0i64 })
+    if months < 2 { count_of(d, "day") } else if months < 24 { count_of(months, "month") } else { count_of(months / 12, "year") }
+}
+
+/// The age that the file of film `i` names, and the day of its study.
+priv fn Series.aged(s: Series, i: u64) -> (str, str) { if i < s.ages.len() { (s.ages[i].0.clone(), s.ages[i].1.clone()) } else { (s.years.clone(), s.date.clone()) } }
+
+priv fn in_words(a: (i64, u8)) -> str { count_of(a.0, if a.1 == 'y' { "year" } else if a.1 == 'm' { "month" } else if a.1 == 'w' { "week" } else if a.1 == 'd' { "day" } else { "hour" }) }
+
+/// What is odd about the age of film `i`: the file names one that does not go with the birth date, which then is somebody else's; or one that
+/// cannot be read, which is said as it stands. Empty when nothing is.
+fn Series.at_odds(s: Series, i: u64) -> str {
+    let (years, date) = s.aged(i)
+    let by_date = lived(s.born, date)
+    if age_parts(years) is .Some(a) {
+        let d = (named_age(years) ?? 0) - (since(s.born, date) ?? 0)
+        return if by_date != "" && (d > 730 || d < -730) { "${in_words(a)} old by the file, $by_date by its birth date" } else { "" }
+    }
+    if years == "" { return "" }
+    joined([if by_date != "" { "$by_date old" } else { "" }, if years.len() > 16 { "an age in the file that cannot be read" } else { "age in the file: $years" }], ", ")
+}
+
+/// The age of film `i` on the day of its study, in words. Without an age by the birth date it is the file's own number.
+fn Series.old(s: Series, i: u64) -> str {
+    let odd = s.at_odds(i)
+    if odd != "" { return odd }
+    let (years, date) = s.aged(i)
+    let by_date = lived(s.born, date)
+    if by_date != "" { "$by_date old" } else if age_parts(years) is .Some(a) { "${in_words(a)} old" } else { "" }
+}
+
 /// Year of birth, when only the age is given.
 priv fn Series.year(s: Series) -> str {
     if s.born != "" { return s.born.clone() }
@@ -110,12 +227,42 @@ priv fn Series.year(s: Series) -> str {
 /// Number, name and birth date (or age) all given, and the name a person's own: then the same three are the same patient in any study.
 priv fn Series.known(s: Series) -> bool { s.numbered() && !no_name(s.who) && !nursery(s.who) && s.dated() && !s.young() && s.year() != "" }
 
+fn Series.study_of(s: Series) -> str { "${s.id}|${plain_name(s.who)}|${s.year()}|${s.sex}|${if s.study != "" { s.study.clone() } else { "${s.date} ${s.time} ${s.uid}" }}" }
+
 /// Who it is, for comparing. Series with the same answer are one patient. Where the files leave a doubt, one study is one patient.
-fn Series.person_of(s: Series) -> str {
-    let who = "${s.id}|${plain_name(s.who)}|${s.year()}|${s.sex}"
-    if s.known() { return who }
-    if s.study != "" { "$who|${s.study}" } else { "$who|${s.date} ${s.time} ${s.uid}" }
+fn Series.person_of(s: Series) -> str { if s.known() { "${s.id}|${plain_name(s.who)}|${s.year()}|${s.sex}" } else { s.alone.clone() } }
+
+// ---- The rule: which films may stand in one comparison ----
+//
+// Every film is in exactly one set, and only films of one set are laid on each other or gone through day by day:
+// 1. The films that the user's yes listed are one set. No other film is in it, whatever its name.
+// 2. Any other film is in the set of its patient by the files, `Series.key`: a newborn's study, or all studies of a grown-up's record.
+// 3. But while a film of a baby is open, every other record is in doubt: it may hold films of that baby, and of its twin. Then each study
+//    is a set of its own. Which record could be the baby's is not asked. Neither name nor number, sex, birth date or age of a
+//    record is looked at, so none of them can take the doubt away. They only settle whether a film is a baby's, and there one sign is enough.
+// So a doubt keeps films apart, and only a yes joins them. "Not sure" changes nothing, and neither does taking a yes back.
+// `Viewer.set_of` is the one place that answers, and everything asks there through `Viewer.one_patient`.
+
+/// Rule 2 and 3, whenever other files are open.
+fn sort_out(mut all: Vec<Series>) {
+    // Up to two records with a baby's film: is there one beside the record in question?
+    let babies: Vec<str> = []
+    for s in all { if s.baby && babies.len() < 2 && !babies.contains(s.key) { babies.push(s.key.clone()) } }
+    for i in 0..all.len() {
+        let doubt = false
+        for b in babies { if b != all[i].key { doubt = true } }
+        all[i].set = if doubt { all[i].alone.clone() } else { all[i].key.clone() }
+    }
 }
+
+/// The set that film `f` is in: the rule.
+fn Viewer.set_of(v: Viewer, f: (u64, u64)) -> str { if v.on_word(f) { "yes" } else { v.series[f.0].set.clone() } }
+
+/// Is film `f` one of those that the user has said to be of one patient?
+fn Viewer.on_word(v: Viewer, f: (u64, u64)) -> bool { v.vouched.len() > 0 && v.vouched.contains(v.number(f.0, f.1)) }
+
+/// May two films be compared?
+fn Viewer.one_patient(v: Viewer, a: (u64, u64), b: (u64, u64)) -> bool { a == b || v.set_of(a) == v.set_of(b) }
 
 pub fn Series.person(s: Series) -> str { s.key.clone() }
 
@@ -148,8 +295,23 @@ priv fn numbered_apart(a: str, b: str) -> bool {
     n == 1
 }
 
-/// Could these two, which do not count as one patient, still be the same one?
+/// Does a baby's name hold all of a grown-up's? "BABY OF MEENA PATEL" and "PATEL MEENA".
+priv fn holds(baby: str, name: str) -> bool {
+    let n: u64 = 0
+    for w in tokens(name) { if w.len() > 2 {
+        if !baby.contains(w) { return false }
+        n += 1
+    } }
+    n > 0
+}
+
+/// Could these two, which do not count as one patient, still be the same one? For what is said and asked, never for what is compared.
 pub fn tie(a: Series, b: Series) -> Tie {
+    // A baby's film and a grown-up's record: sex and birth date there are the parent's, and say nothing.
+    if a.baby && b.grown || a.grown && b.baby {
+        let near = if a.baby { holds(a.plain_who, b.who) } else { holds(b.plain_who, a.who) }
+        return if near || (a.id != "" && a.id == b.id) || (a.study != "" && a.study == b.study) { .Open } else { .Apart }
+    }
     if (a.sex == "M" && b.sex == "F") || (a.sex == "F" && b.sex == "M") { return .Apart }
     if a.shared_name() && b.shared_name() && numbered_apart(a.who, b.who) { return .Apart }
     let same: u64 = 0

@@ -1,0 +1,429 @@
+namespace bloodicom_view
+
+// X-rays of one patient, day by day. The user taps the same two spots on the spine in two films, and those films are then drawn in
+// one frame: same place, same size, same tilt. Rules, so that this cannot mislead:
+//
+// 1. Never across two patients. Where the files do not tell whether it is one (newborns, twins), only the user can say so, by pressing
+//    twice, and the mark behind the name stays.
+// 2. The words over a film say that it was matched by two points of the user's, how much larger or smaller it is drawn, and which film it was
+//    matched to. A film without points says that it is not matched.
+// 3. Only the drawing changes. Lines belong to their film, and every length is read on that film's own scale.
+// 4. Nothing here says what has changed in the patient.
+
+/// The two spots on one film, in its own pixels. The upper one (as the film was shown) comes first.
+@derive(Copy)
+struct Spots {
+    s: u64
+    i: u64
+    n: u64 = 0
+    p: [(f64, f64); 2]
+    /// How the film stood on the screen when they were tapped.
+    rot: u64 = 0
+    flip: bool = false
+    /// Size of the film in units of the finer side of a pixel, the sides of a pixel in that unit, and the unit in mm (0 when not known).
+    w: f64
+    h: f64
+    ax: f64
+    ay: f64
+    mm: f64
+}
+
+/// From a film to the common frame, both counted from their middle: turned and sized by (m, n), then moved by (x, y).
+@derive(Copy)
+pub struct Warp {
+    pub m: f64
+    pub n: f64
+    pub x: f64
+    pub y: f64
+    /// Size of the frame.
+    pub w: f64
+    pub h: f64
+}
+
+/// Closer together than this part of a film's longer side the spots say too little about tilt and size.
+const NEAR: f64 = 0.12
+/// The spine is as long on two films of one patient, up to how far the tube and the film were from it. Beyond this the spots are in doubt.
+const OFF: f64 = 0.12
+
+priv fn Spots.at(q: Spots, k: u64) -> (f64, f64) { (q.p[k].0 * q.ax - q.w / 2.0, q.p[k].1 * q.ay - q.h / 2.0) }
+
+priv fn Spots.wide(q: Spots) -> f64 { hypot(q.at(1).0 - q.at(0).0, q.at(1).1 - q.at(0).1) }
+
+/// What lays the spots of `q` on those of `to`.
+fn Spots.onto(q: Spots, to: Spots) -> Option<Warp> {
+    let a = q.at(0)
+    let b = q.at(1)
+    let c = to.at(0)
+    let d = to.at(1)
+    let u = (b.0 - a.0, b.1 - a.1)
+    let v = (d.0 - c.0, d.1 - c.1)
+    let k = u.0 * u.0 + u.1 * u.1
+    if q.n < 2 || to.n < 2 || k <= 0.0 { return .None }
+    let m = (v.0 * u.0 + v.1 * u.1) / k
+    let n = (v.1 * u.0 - v.0 * u.1) / k
+    if hypot(m, n) < 1e-3 { return .None }
+    let e = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+    .Some(Warp { m, n, x: (c.0 + d.0) / 2.0 - (m * e.0 - n * e.1), y: (c.1 + d.1) / 2.0 - (n * e.0 + m * e.1), w: to.w, h: to.h })
+}
+
+pub fn Warp.size(w: Warp) -> f64 { hypot(w.m, w.n) }
+
+/// Degrees to the right.
+pub fn Warp.tilt(w: Warp) -> f64 { std.f64.atan2(w.n, w.m) * 180.0 / 3.141592653589793 }
+
+/// How much larger the film is drawn than its own scale says, 1 for equal; 0 where a film has no scale.
+priv fn Spots.larger(q: Spots, to: Spots) -> f64 { if q.mm > 0.0 && to.mm > 0.0 && q.wide() > 0.0 { to.wide() * to.mm / (q.wide() * q.mm) } else { 0.0 } }
+
+/// Radiographs, one picture each. Runs of pictures are none.
+fn Series.still(s: Series) -> bool { bloodicom.film(std.bytes.of_str(s.modality)) && s.modality != "XA" && s.modality != "RF" && s.rate == 0.0 && !s.solid }
+
+/// From which side film `f` was taken, and its place in the order of view/src/when.blood.
+fn Viewer.facing(v: Viewer, f: (u64, u64)) -> u64 { if f.1 < v.series[f.0].each.len() { v.series[f.0].each[f.1].0 } else { v.series[f.0].facing } }
+fn Viewer.order(v: Viewer, f: (u64, u64)) -> f64 { if f.1 < v.series[f.0].each.len() { v.series[f.0].each[f.1].1 } else { v.series[f.0].at().order() } }
+
+/// All films of the patient of film `f`, in the order of their days. `open`: also those of whom the files leave it open. When these are
+/// surely of two patients among themselves, only those under the same record.
+fn Viewer.films_of(v: Viewer, f: (u64, u64), open: bool) -> Vec<(u64, u64)> { v.gather(f, open, open) }
+
+/// `same`: also all films under the same record; `near`: and those of whom the files leave it open.
+priv fn Viewer.gather(v: Viewer, f: (u64, u64), same: bool, near: bool) -> Vec<(u64, u64)> {
+    let s = f.0
+    if s >= v.series.len() || !v.series[s].still() { return [] }
+    let films: Vec<(u64, u64)> = []
+    let keys: Vec<(f64, u64)> = []
+    let some: Vec<u64> = []
+    for j in 0..v.series.len() {
+        if !v.series[j].still() { continue }
+        let could = same && v.series[s].key == v.series[j].key || near && tie(v.series[s], v.series[j]) is .Twins | .Open
+        let any = false
+        for i in 0..v.series[j].count { if could || v.one_patient(f, (j, i)) {
+            any = true
+            keys.push((v.order((j, i)), films.len()))
+            films.push((j, i))
+        } }
+        if any { some.push(j) }
+    }
+    // A baby's film and a record that is none of a baby are never surely two.
+    if near { for a in some { for b in some { if a < b && v.series[a].baby == v.series[b].baby && v.series[a].key != v.series[b].key && !(v.on_word((a, 0u64)) && v.on_word((b, 0u64))) && tie(v.series[a], v.series[b]) is .Apart { return v.gather(f, same, false) } } } }
+    let out: Vec<(u64, u64)> = []
+    for k in in_order(keys) { out.push(films[k]) }
+    out
+}
+
+/// Those of them that were taken from the same side: the films to go through.
+fn Viewer.dated(v: Viewer, f: (u64, u64), open: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for x in v.films_of(f, open) { if v.facing(x) == v.facing(f) { out.push(x) } }
+    out
+}
+
+/// Are there films of other days, or other times, to compare with the one in place `k`?
+fn Viewer.has_days(mut v: Viewer, k: u64) -> bool {
+    let .Some(f) = v.film_in(k) else { return false }
+    if v.others is .Some(o) && o.0 == f { return o.1 }
+    let yes = v.dated(f, true).len() > 1
+    v.others = .Some((f, yes))
+    yes
+}
+
+/// The film in a place, or the one on its way.
+fn Viewer.film_in(v: Viewer, k: u64) -> Option<(u64, u64)> {
+    if v.panes[k].coming.is_some() { return v.panes[k].coming }
+    if v.panes[k].axis.is_some() { return .None }
+    if v.panes[k].stack is .Some(s) { return .Some((s, v.panes[k].index)) }
+    .None
+}
+
+/// Which of the days is on show.
+fn Viewer.nth_day(v: Viewer) -> u64 {
+    let now = v.film_in(0)
+    for i in 0..v.days.len() { if now == .Some(v.days[i]) { return i } }
+    0
+}
+
+/// Go to a day. What is on show stays, words and all, until the other film is there.
+fn Viewer.day_to(mut v: Viewer, i: i64) {
+    if v.days.len() == 0 { return }
+    let to = v.days[std.num.clamp(i, 0, v.days.len().to_i64() - 1).to_u64()]
+    if v.film_in(0) == .Some(to) { return }
+    v.panes[0].coming = .Some(to)
+    if v.panes[0].ticket == 0 { v.ask(0) }
+}
+
+/// The film that has come is another one than that on show: take over everything that belongs to it.
+fn Viewer.turn_to(mut v: Viewer, k: u64, s: u64, i: u64) {
+    v.let_go(k)
+    let old = v.panes[k].stack
+    if old is .Some(o) { v.panes[k].last = .Some((o, v.panes[k].shown)) }
+    let kept = if old is .Some(o) { v.matches((o, v.panes[k].shown), (s, i)) } else { false }
+    if !kept {
+        v.panes[k].reset()
+        v.fitted = true
+    }
+    if old != .Some(s) {
+        v.panes[k].stack = .Some(s)
+        v.panes[k].voi = .None
+        v.panes[k].inv = false
+        v.panes[k].own = false
+        if v.looks[s] is .Some(l) {
+            v.panes[k].voi = l.voi
+            v.panes[k].inv = l.inv
+        }
+    }
+    v.panes[k].index = i
+    v.panes[k].fresh = true
+    if v.panes[k].coming == .Some((s, i)) { v.panes[k].coming = .None }
+}
+
+// ---- The two spots ----
+
+fn Viewer.spots(v: Viewer, f: (u64, u64)) -> Option<u64> {
+    for i in 0..v.spotted.len() { if v.spotted[i].s == f.0 && v.spotted[i].i == f.1 { return .Some(i) } }
+    .None
+}
+
+/// The film that sets the frame for the film `f`: the first of the patient's days with two spots.
+fn Viewer.leader(v: Viewer, f: (u64, u64)) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..v.spotted.len() {
+        let q = v.spotted[i]
+        if q.n < 2 || !v.one_patient((q.s, q.i), f) || v.facing((q.s, q.i)) != v.facing(f) { continue }
+        if best is .Some(b) {
+            let o = v.order((q.s, q.i))
+            let p = v.order((v.spotted[b].s, v.spotted[b].i))
+            if o > p || (o == p && (q.s, q.i) > (v.spotted[b].s, v.spotted[b].i)) { continue }
+        }
+        best = .Some(i)
+    }
+    best
+}
+
+fn Viewer.warp_of(v: Viewer, f: (u64, u64)) -> Option<Warp> {
+    let .Some(i) = v.spots(f) else { return .None }
+    let .Some(j) = v.leader(f) else { return .None }
+    v.spotted[i].onto(v.spotted[j])
+}
+
+/// Do two films lie in one frame?
+fn Viewer.matches(v: Viewer, a: (u64, u64), b: (u64, u64)) -> bool { a != b && v.one_patient(a, b) && v.facing(a) == v.facing(b) && v.warp_of(a).is_some() && v.warp_of(b).is_some() }
+
+fn Viewer.matched(v: Viewer, a: u64, b: u64) -> bool {
+    if v.panes[a].axis.is_some() || v.panes[b].axis.is_some() || v.panes[a].warp.is_none() || v.panes[b].warp.is_none() { return false }
+    match (v.panes[a].stack, v.panes[b].stack) {
+        (.Some(x), .Some(y)) => v.matches((x, v.panes[a].shown), (y, v.panes[b].shown)),
+        _ => false,
+    }
+}
+
+/// Lay every place in the common frame, or take it out. Not while a finger moves a spot: the film would slip away under it.
+fn Viewer.align(mut v: Viewer) {
+    if v.spotted.len() == 0 && !v.warped { return }
+    for p in v.panes { if p.drag is .Some(d) { if d.grip is .Spot { .. } { return } } }
+    v.warped = false
+    for k in 0..v.panes.len() {
+        let w: Option<Warp> = .None
+        if v.panes[k].axis.is_none() && v.panes[k].pic.is_some() && v.panes[k].stack is .Some(s) {
+            let f = (s, v.panes[k].shown)
+            let mate = false
+            if v.days.len() > 0 { for d in v.days { if v.matches(f, d) { mate = true } } }
+            for q in 0..v.panes.len() { if q != k && v.panes[q].pic.is_some() && v.panes[q].stack is .Some(o) { if v.matches(f, (o, v.panes[q].shown)) { mate = true } } }
+            if mate { w = v.warp_of(f) }
+        }
+        if w.is_some() { v.warped = true }
+        let new = w.is_some() != v.panes[k].warp.is_some()
+        v.panes[k].warp = w
+        if new {
+            v.panes[k].z = 0.0
+            v.panes[k].x = 0.0
+            v.panes[k].y = 0.0
+            v.fitted = true
+            if w.is_some() { v.stand(k) }
+            v.words(k)
+        }
+    }
+}
+
+/// Take the places that lie in one frame with place `k` along.
+fn Viewer.tow(mut v: Viewer, k: u64) {
+    if !v.link { return }
+    for q in 0..v.panes.len() {
+        if q == k || !v.matched(k, q) { continue }
+        let by = v.panes[q].w / v.panes[k].w
+        v.panes[q].z = v.panes[k].z * by
+        v.panes[q].x = v.panes[k].x * by
+        v.panes[q].y = v.panes[k].y * by
+        v.panes[q].rot = v.panes[k].rot
+        v.panes[q].flip = v.panes[k].flip
+        v.paint(q)
+    }
+}
+
+/// The spot of the film in place `k` that lies near a finger.
+fn Viewer.near_spot(v: Viewer, k: u64, x: f64, y: f64) -> Option<u64> {
+    let .Some(j) = v.spots((v.panes[k].stack ?? 0, v.panes[k].shown)) else { return .None }
+    let best = 22.0 * v.panes[k].dpr
+    let hit: Option<u64> = .None
+    for i in 0..v.spotted[j].n {
+        let (a, b) = v.panes[k].to_screen(v.grid, v.spotted[j].p[i].0, v.spotted[j].p[i].1)
+        if hypot(a - x, b - y) < best {
+            best = hypot(a - x, b - y)
+            hit = .Some(i)
+        }
+    }
+    hit
+}
+
+/// A finger goes down with the tool for matching: take a spot that is there, or put down a new one. None when both are there already.
+fn Viewer.spot_down(mut v: Viewer, k: u64, x: f64, y: f64) -> Option<u64> {
+    if v.near_spot(k, x, y) is .Some(i) { return .Some(i) }
+    let .Some(s) = v.panes[k].stack else { return .None }
+    let .Some(p) = v.panes[k].pic else { return .None }
+    if !v.series[s].still() { return .None }
+    let f = (s, v.panes[k].shown)
+    let j = v.spots(f) ?? v.spotted.len()
+    if j == v.spotted.len() { v.spotted.push(Spots { s: f.0, i: f.1, p: [(0.0, 0.0), (0.0, 0.0)], w: p.w.to_f64() * p.ax(), h: p.h.to_f64() * p.ay(), ax: p.ax(), ay: p.ay(), mm: if p.scale.from is .Nothing { 0.0 } else { p.unit() } }) }
+    let n = v.spotted[j].n
+    if n >= 2 { return .None }
+    v.spotted[j].rot = v.panes[k].rot
+    v.spotted[j].flip = v.panes[k].flip
+    v.spotted[j].n = n + 1
+    v.spot_to(k, n, x, y)
+    .Some(n)
+}
+
+fn Viewer.spot_to(mut v: Viewer, k: u64, i: u64, x: f64, y: f64) {
+    let .Some(j) = v.spots((v.panes[k].stack ?? 0, v.panes[k].shown)) else { return }
+    let (a, b) = v.panes[k].to_pic(v.grid, x, y)
+    let q = v.spotted[j]
+    v.spotted[j].p[i] = (std.num.clamp(a, 0.0, q.w / q.ax), std.num.clamp(b, 0.0, q.h / q.ay))
+    v.lines(k)
+}
+
+/// What a finger did to a spot or to the end of a line was not meant: a second finger came, the phone took it away, or another film
+/// comes under it. What is new goes, and what was there before is put back.
+fn Viewer.let_go(mut v: Viewer, k: u64) {
+    let .Some(d) = v.panes[k].drag else { return }
+    if d.grip is .Spot { i, f, fresh, was } {
+        v.panes[k].drag = .None
+        if v.spots(f) is .Some(j) { if fresh { v.spotted[j].n = std.num.min(v.spotted[j].n, i) } else { v.spotted[j].p[i] = was } }
+        v.words(k)
+    } else if d.grip is .Handle { m, i, fresh, was } {
+        v.panes[k].drag = .None
+        let all = v.marks(k)
+        if fresh > 0 { v.drop_mark(k, m) } else if m < all.len() && (v.panes[k].axis.is_some() || all[m].at == v.here(k)) {
+            all[m].p[i] = was
+            v.set_marks(k, all)
+        }
+    } else { return }
+    v.out.order_at("lens", k)
+    v.lines(k)
+}
+
+/// A place whose film lies in a common frame stands as the film did that sets it.
+priv fn Viewer.stand(mut v: Viewer, k: u64) {
+    if v.panes[k].stack is .Some(s) { if v.leader((s, v.panes[k].shown)) is .Some(j) {
+        v.panes[k].rot = v.spotted[j].rot
+        v.panes[k].flip = v.spotted[j].flip
+    } }
+}
+
+/// The finger is lifted.
+fn Viewer.spot_up(mut v: Viewer, k: u64, i: u64) {
+    let f = (v.panes[k].stack ?? 0, v.panes[k].shown)
+    let .Some(j) = v.spots(f) else { return }
+    let q = v.spotted[j]
+    if q.n == 2 {
+        if q.wide() < NEAR * std.num.max(q.w, q.h) {
+            // The one that was moved last goes.
+            if i == 0 { v.spotted[j].p[0] = q.p[1] }
+            v.spotted[j].n = 1
+            v.flash("Too close together. Take two spots far apart, one high and one low on the spine.", false)
+        } else {
+            // They stay in the order in which they were tapped, high and then low: a film can lie on its side or stand on its head.
+            // When this film sets the frame, the films stand as this one was turned when it was tapped.
+            if v.leader(f) == .Some(j) { for x in 0..v.panes.len() { if v.panes[x].warp.is_some() && v.panes[x].stack is .Some(s) { if v.matches(f, (s, v.panes[x].shown)) || (s, v.panes[x].shown) == f { v.stand(x) } } } }
+        }
+    }
+    let some = false
+    for o in v.spotted { if v.matches(f, (o.s, o.i)) { some = true } }
+    if some && !v.taught {
+        v.taught = true
+        v.flash("Matched. Now go back and forth: the spine and the ribs beside it must stay in place, or the spots were not the same ones. Breath, a turned chest or a bent neck still move the rest, so a shift alone proves no change.", false)
+        if v.days.len() > 0 { v.tool = .Scroll }
+    }
+    v.buttons()
+    v.paint_all()
+}
+
+/// Take the spots of the film on show away.
+fn Viewer.unspot(mut v: Viewer, k: u64) {
+    if v.spots((v.panes[k].stack ?? 0, v.panes[k].shown)) is .Some(j) {
+        let left: Vec<Spots> = []
+        for i in 0..v.spotted.len() { if i != j { left.push(v.spotted[i]) } }
+        v.spotted = left
+        v.paint_all()
+    }
+}
+
+/// What the words over a film say about its match.
+fn Viewer.match_words(v: Viewer, k: u64) -> str {
+    let .Some(s) = v.panes[k].stack else { return "" }
+    if v.panes[k].axis.is_some() || v.panes[k].pic.is_none() || !v.series[s].still() { return "" }
+    let f = (s, v.panes[k].shown)
+    let n: u64 = if v.spots(f) is .Some(j) { v.spotted[j].n } else { 0 }
+    if v.panes[k].warp.is_some() {
+        let .Some(i) = v.spots(f) else { return "" }
+        let .Some(j) = v.leader(f) else { return "" }
+        let q = v.spotted[i]
+        let to = v.spotted[j]
+        if i == j { return "Matched by your 2 spots, others to this film" }
+        let .Some(w) = v.panes[k].warp else { return "" }
+        let by = q.larger(to)
+        let size = if by == 0.0 { "no scale, size not checked" } else if std.f64.abs(by - 1.0) < 0.005 { "same size" } else if by > 1.0 { "drawn ${fixed((by - 1.0) * 100.0, 0)}% larger" } else { "drawn ${fixed((1.0 - by) * 100.0, 0)}% smaller" }
+        let turned = whole(std.f64.abs(w.tilt()))
+        let all = "Matched by your 2 spots to ${v.on_day((to.s, to.i))}: ${joined([size, if turned > 0.0 { "tilted ${fixed(turned, 0)}°" } else { "" }], ", ")}"
+        return if by != 0.0 && std.f64.abs(std.f64.ln(by)) > OFF { "$all\nCheck the spots: the sizes differ much" } else { all }
+    }
+    if v.tool is .Match && k == v.active { return if n == 0 { "Tap a bone high on the spine" } else if n == 1 { "Now one low on the spine" } else { "Now the same two on another day" } }
+    if v.days.len() > 0 || v.panes.len() > 1 { for q in v.spotted { if q.n == 2 && (q.s, q.i) != f && v.one_patient((q.s, q.i), f) && v.facing((q.s, q.i)) == v.facing(f) { return "Not matched" } } }
+    ""
+}
+
+/// Spots given by the page, for the film on show: two points in its own pixels, or none to take them away.
+fn Viewer.set_spots(mut v: Viewer, k: u64, n: [f64]) {
+    v.unspot(k)
+    if n.len() < 4 || v.panes[k].pic.is_none() { return }
+    let tool = v.tool
+    for i in 0..2u64 {
+        let (x, y) = v.panes[k].to_screen(v.grid, n[2 * i], n[2 * i + 1])
+        let _ = v.spot_down(k, x, y)
+        v.spot_to(k, i, x, y)
+    }
+    v.spot_up(k, 1)
+    v.tool = tool
+}
+
+/// How the film on show was matched, for the page.
+fn Viewer.put_match(v: Viewer, k: u64, mut o: Out) {
+    let .Some(j) = v.spots((v.panes[k].stack ?? 0, v.panes[k].shown)) else {
+        o.none()
+        return
+    }
+    let q = v.spotted[j]
+    o.map()
+    o.key("points")
+    o.list()
+    for i in 0..q.n {
+        o.list()
+        o.num(q.p[i].0)
+        o.num(q.p[i].1)
+        o.end()
+    }
+    o.end()
+    o.key("size")
+    let by = if v.leader((q.s, q.i)) is .Some(t) { q.larger(v.spotted[t]) } else { 0.0 }
+    if v.panes[k].warp.is_some() && by > 0.0 { o.num(by) } else { o.none() }
+    o.key("tilt")
+    if v.panes[k].warp is .Some(w) { o.num(w.tilt()) } else { o.none() }
+    o.done()
+}

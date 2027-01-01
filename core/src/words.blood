@@ -22,6 +22,12 @@ pub fn Bad.name(b: Bad) -> str {
         .NoSeries => "not-a-volume",
         .Letters => "character-set",
         .Hidden => "hidden-marks",
+        .BrokenZip => "zip-damaged",
+        .LockedZip => "zip-locked",
+        .OtherZip => "zip-unsupported",
+        .SplitZip => "zip-split",
+        .HugeZip => "zip-too-large",
+        .EmptyZip => "zip-empty",
     }
 }
 
@@ -45,6 +51,12 @@ pub fn Bad.message(b: Bad) -> str {
         .NoSeries => "These pictures do not form a volume.",
         .Letters => "The file's character set cannot hold these letters.",
         .Hidden => "Something is hidden in the spare bits of the compressed pixels, where it cannot be removed.",
+        .BrokenZip => "This ZIP is damaged or cut short.",
+        .LockedZip => "This ZIP is locked with a password. Unpack it with the password first, then open the files.",
+        .OtherZip => "Packed in a way that is not supported here. Unpack the ZIP first, then open the files.",
+        .SplitZip => "This is one part of a ZIP that was split into several. Put the parts together first.",
+        .HugeZip => "Too large to open from inside a ZIP. Unpack the ZIP first, then open the files.",
+        .EmptyZip => "This ZIP holds no DICOM file.",
     }
 }
 

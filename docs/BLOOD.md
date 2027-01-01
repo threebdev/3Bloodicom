@@ -93,7 +93,7 @@ The heads of the two files say what they need. The races are in `tests/race`.
 
 ## What is not Blood
 
-By size, 85% of the hand-written source is Blood (tables and tests left out), 12% JavaScript and 3% the viewer's HTML and CSS.
+By size, 86% of the hand-written source is Blood (tables and tests left out), 12% JavaScript and 2% the viewer's HTML and CSS.
 
 | Part | What it does | Why it is not Blood |
 |---|---|---|

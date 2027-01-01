@@ -7,10 +7,10 @@ namespace bloodicom_view
 /// Tags the window reads for every series, in the order `Series.new` expects them.
 pub const SERIES_TAGS: str = "SeriesInstanceUID,Modality,SeriesDescription,ProtocolName,StudyDescription,BodyPartExamined,ViewPosition,SeriesNumber,ContrastBolusAgent,PatientID,PatientName,StudyInstanceUID,FrameOfReferenceUID,ScanningSequence,RepetitionTime,EchoTime,InversionTime,KVP,ConvolutionKernel,RecommendedDisplayFrameRate,CineRate,FrameTime,DiffusionBValue,00430010,00431039,TemporalPositionIdentifier,ImageType,AcquisitionNumber,StudyDate,StudyTime,ContrastBolusAgentSequence,ContrastBolusVolume,PatientBirthDate,PatientSex,PatientAge,ImageLaterality,Laterality,ViewCodeSequence"
 
-/// How many those are, and three texts more: when the first of its films was taken or made, see `bloodicom.Doc.moment`; the first moment at which
-/// one of them was taken; and "1" for each of all these that is not the same in all files of the series, "0" for the others, then "1" when two
+/// How many those are, and four texts more: when the first of its films was taken or made, see `bloodicom.Doc.moment`; the first moment at which
+/// one of them was taken; for a series of several films the name, that moment, the study's day and the age of each, with 0x1D between and 0x1C behind; and "1" for each of all these that is not the same in all files of the series, "0" for the others, then "1" when two
 /// films with the same words have other times, and "1" when the words for their day differ.
-pub const SERIES_TEXTS: u64 = 41
+pub const SERIES_TEXTS: u64 = 42
 
 /// Of these the first file does not speak for the others: what they say is told only when all files of a series agree.
 pub const SHARED_TAGS: str = "SeriesDescription,ProtocolName,StudyDescription,BodyPartExamined,ViewPosition,ContrastBolusAgent,EchoTime,DiffusionBValue,00430010,00431039,TemporalPositionIdentifier,ImageType,AcquisitionNumber,StudyDate,StudyTime,ContrastBolusAgentSequence,ContrastBolusVolume,PatientSex,PatientAge,ImageLaterality,Laterality,ViewCodeSequence"
@@ -49,7 +49,15 @@ pub struct Series {
     pub years: str
     /// See `Series.person`, and the name for comparing.
     key: str
+    /// The study alone, and which of the two counts for comparing films, see `sort_out`.
+    alone: str
+    set: str
     plain_who: str
+    /// See `Series.is_baby` and `Series.is_grown`.
+    /// The age that the file names, and the day of the study, of each of several films.
+    ages: Vec<(str, str)> = []
+    baby: bool = false
+    grown: bool = false
     pub who: str
     pub study: str
     pub date: str
@@ -88,7 +96,13 @@ pub struct Series {
     pub rate: f64
     pub rank: u64
     pub uid: str
+    /// From which side a film was taken, by its name: 0 front or back or not said, else as `way` has it.
+    facing: u64
+    /// The same for each of several films, and its place in the order of the days.
+    each: Vec<(u64, f64)>
     apart: Vec<str>
+    /// The numbers of its pictures, which stay when files are added; see adding.blood.
+    ids: Vec<f64> = []
 }
 
 fn value(s: str) -> f64 { bloodicom.parse_ds(std.bytes.of_str(s)) ?? 0.0 }
@@ -202,15 +216,30 @@ pub fn Series.new(src: u64, rows: [f64], nc: u64, sort: u64, name: str, texts: V
     if rate == 0.0 && ms > 0.0 { rate = 1000.0 / ms }
     let out = Series {
         src, count: n, w: a.w, h: a.h, nc, label, cover, gaps: placed && holes(slices), extra: "", number: value(t[7]), agent, contrast: sure > 0, plain: sure < 0, unsure
-        patient: "${t[9]}|${t[10]}", id: trim(t[9]), born: trim(t[32]), sex: trim(t[33]), who: named(t[10]), study: t[11].clone(), date: t[28].clone(), time: t[29].clone(), when: "", timed: false, daily: false, own: texts[38].clone(), exact: vary.len() < 42 || vary[38] != '1', began: texts[39].clone(), clocked: !a.placed && vary.len() > 41 && vary[40] == '1', spread: vary.len() > 41 && vary[41] == '1', years: trim(t[34]), key: "", plain_who: ""
+        patient: "${t[9]}|${t[10]}", id: trim(t[9]), born: trim(t[32]), sex: trim(t[33]), who: named(t[10]), study: t[11].clone(), date: t[28].clone(), time: t[29].clone(), when: "", timed: false, daily: false, own: texts[38].clone(), exact: vary.len() < 42 || vary[38] != '1', began: texts[39].clone(), clocked: !a.placed && vary.len() > 42 && vary[41] == '1', spread: vary.len() > 42 && vary[42] == '1', years: trim(t[34]), key: "", alone: "", set: "", plain_who: ""
         space: "", frame, hu, placed, lies, plane: a.plane, normal: bloodicom.cross(a.plane.right, a.plane.down)
         row: a.row, col: a.col, sequence: t[13].clone(), kernel: t[18].clone(), timing: [value(t[14]), value(texts[15]), value(t[16]), value(t[17])]
-        solid: n >= 3 && placed && !unsure && nc == 1 && kind != "SEG", rate, rank: 0, uid: t[0].clone(), slices
+        solid: n >= 3 && placed && !unsure && nc == 1 && kind != "SEG", rate, rank: 0, uid: t[0].clone(), facing: facing_of(label), each: [], slices
         apart
         modality: kind
     }
+    if texts[40] != "" { for one in texts[40].split("\u{1c}") {
+        let x = one.split("\u{1d}")
+        if x.len() == 4 {
+            out.ages.push((trim(x[3]), x[2].clone()))
+            out.each.push((facing_of(x[0]), When { own: x[1].clone(), date: x[2].clone(), time: "" }.order()))
+        }
+    } }
+    if out.each.len() != n {
+        out.each = []
+        out.ages = []
+    }
     out.plain_who = plain_name(out.who)
+    out.baby = out.is_baby()
+    out.grown = out.is_grown()
+    out.alone = out.study_of()
     out.key = out.person_of()
+    out.set = out.key.clone()
     if out.frame != "" { out.space = "${out.frame}|${out.key}" }
     out
 }
@@ -232,6 +261,18 @@ fn how_of(view: str, code: str, side: str) -> Vec<str> {
 priv fn way(w: str) -> u64 {
     for x in [("ap", 1u64), ("pa", 2), ("lat", 3), ("lateral", 3), ("ll", 3), ("rl", 3), ("lld", 4), ("rld", 4), ("decubitus", 4), ("oblique", 5), ("cc", 6), ("mlo", 7), ("ml", 8), ("lm", 9)] { if w == x.0 { return x.1 } }
     0
+}
+
+/// A name that holds the front as well, or two other ways, says none.
+priv fn facing_of(name: str) -> u64 {
+    let out: u64 = 0
+    for w in tokens(name) {
+        let k = way(w)
+        if k == 0 || k == out { continue }
+        if k < 3 || out != 0 { return 0 }
+        out = k
+    }
+    out
 }
 
 /// Does a name say this already? "CHEST PA" and PA, "LEFT HAND" and L. One that holds two views or both sides says neither.

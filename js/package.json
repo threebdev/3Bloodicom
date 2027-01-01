@@ -1,6 +1,6 @@
 {
   "name": "3bloodicom",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "MIT AND BSD-3-Clause",
   "description": "Read, show, measure, convert, edit and de-identify DICOM files in the browser and in Node. One file, no dependencies. Not for diagnosis.",
   "keywords": ["dicom", "dicom-viewer", "medical-imaging", "radiology", "x-ray", "ct", "mri", "webassembly", "blood"],

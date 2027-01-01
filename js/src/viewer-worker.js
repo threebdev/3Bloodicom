@@ -4,6 +4,7 @@
 // is thrown away with it: nothing of one study can reach the next.
 let S = study();
 function study({ files = [], known = new Map(), partly = [] } = {}) { return { files, known, partly, stacks: [], painters: new Map(), volumes: new Map(), places: new Set(), build: null }; }
+let count = 0; // Every file that is opened gets the next number
 const tagLists = [], GONE = Object.assign(new Error('gone'), { gone: true });
 const wanted = which => tagLists[which] ||= new TextDecoder().decode(run(m => m.sized(2048, (p, n) => m.x.dcm_view_tags(which, p, n)))).split(',');
 /** A tag as text; of a list of codes the first one's meaning. */
@@ -18,8 +19,10 @@ function shared(slices) {
   const files = [...new Set(slices.map(s => s.file))], [a] = files, some = wanted(2), at = files.map(moment), first = at.filter(t => t[0] === '1').sort()[0] || '';
   const was = new Map(), like = files.some((f, i) => { if (!at[i]) return false; const k = wanted(3).map(t => spoken(f, t)).join('\x1f'), now = at[i].slice(0, 13), w = was.get(k); was.set(k, now); return w && w !== now; });
   const day = files.map((f, i) => { const t = at[i], s = f.text('StudyDate'); return t[0] === '1' ? t.slice(0, 9) : t && t.slice(1, 9) !== s ? s + t.slice(0, 13) : s; });
-  const vary = [...wanted(0).map(t => { if (!some.includes(t)) return false; const x = spoken(a, t); return files.some(f => spoken(f, t) !== x); }), at.some(t => t.slice(0, 13) !== at[0].slice(0, 13)), false, like, day.some(t => t !== day[0])];
-  return enc.encode(words(a, 0, files.length > 1 ? '' : a.name || '') + '\x1f' + at[0] + '\x1f' + first + '\x1f' + vary.map(x => x ? 1 : 0).join(''));
+  // Of films that share a series, what each is called and when it was taken: they can be of two days, or from the front and from the side.
+  const each = files.length > 1 && files.length === slices.length && files.length < 65 && !['CT', 'MR', 'PT'].includes(a.text('Modality')) ? files.map((f, i) => [wanted(3).map(t => spoken(f, t)).join(' '), at[i], f.text('StudyDate'), f.text('PatientAge')].map(t => t.replace(/[\x1c-\x1f]/g, ' ')).join('\x1d')).join('\x1c') : '';
+  const vary = [...wanted(0).map(t => { if (!some.includes(t)) return false; const x = spoken(a, t); return files.some(f => spoken(f, t) !== x); }), at.some(t => t.slice(0, 13) !== at[0].slice(0, 13)), false, false, like, day.some(t => t !== day[0])];
+  return enc.encode(words(a, 0, files.length > 1 ? '' : a.name || '') + '\x1f' + at[0] + '\x1f' + first + '\x1f' + each + '\x1f' + vary.map(x => x ? 1 : 0).join(''));
 }
 
 // Only headers stay in memory. Pixels are read again from the file when a slice is drawn, so a study of a few
@@ -47,18 +50,28 @@ async function again(s, file) {
 const does = {
   async load({ sources, keep }, tell) {
     if (!keep) near.length = 0; const s = S = study(keep ? S : {});
-    const problems = [...s.partly]; let done = 0; // A cut film that stays open keeps its notice
+    const problems = [...s.partly]; let done = 0; const zips = []; let puffed = 0; // A cut film that stays open keeps its notice
     // Of many files only the beginnings are read here, some ahead of their turn. A file's pixels are read when it is shown.
-    const ahead = []; let next = 0; const more = () => { while (sources.length > 1 && next < sources.length && next < done + 16) { const { data } = sources[next]; (ahead[next++] = pieceOf(data)).catch(() => { }); } };
-    for (const { name, data } of sources) {
-      more(); const piece = ahead[done]; delete ahead[done];
-      try { const f = await (piece ? openPiece(data, await piece) : open(data)); f.name = name; if (f.hasPicture) { if (data instanceof Blob) f.blob = data; if (!await again(s, f)) { hold(f); s.files.push(f); const n = Number(f.text('NumberOfFrames')); if (n > f.frames && f.compression !== 'unknown') { const p = [name, `${n - f.frames} of ${n} pictures of this file are missing.`, 'partly shown']; problems.push(p); s.partly.push(p); } } } else problems.push([name, f.problem.message]); }
-      catch (e) { problems.push([name, e instanceof DicomError ? e.message : 'The file could not be read.']); }
-      if (++done % 20 === 0) tell({ progress: done / sources.length });
+    const ahead = []; let next = 0; const more = () => { while (sources.length > 1 && next < sources.length && next < done + 16) { const { data } = sources[next]; (ahead[next++] = data.piece ? data.piece() : pieceOf(data)).catch(() => { }); } };
+    for (const { name, data, zip } of sources) {
+      more(); const piece = ahead[done]; delete ahead[done]; next = Math.max(next, ++done);
+      try {
+        // The files in a ZIP line up behind the others. A ZIP in a ZIP is not opened.
+        const start = await piece, inside = zip ? null : await unzip(data, name, start && new Uint8Array(start)); if (inside) { const z = { name, hits: 0, junk: [] }; zips.push(z); for (const e of inside) sources.push({ name: e.name.split(/[\\/]/).pop(), data: e, zip: z }); continue; }
+        // Films never pack to a hundredth. A ZIP made to keep the viewer busy does, and gets 2 GB.
+        if (zip && data.puffed > 100 && (puffed += data.size) > 2e9) throw new DicomError(-26);
+        const f = await (start ? openPiece(data, start) : open(data)); f.name = name; if (zip) zip.hits++; if (f.hasPicture) { if (data.arrayBuffer) f.blob = data; if (!await again(s, f)) { hold(f); f.number = count++; s.files.push(f); const n = Number(f.text('NumberOfFrames')); if (n > f.frames && f.compression !== 'unknown') { const p = [name, `${n - f.frames} of ${n} pictures of this file are missing.`, 'partly shown']; problems.push(p); s.partly.push(p); } } } else problems.push([name, f.problem.message]); }
+      catch (e) {
+        const other = zip && e.code === 'not-dicom', p = [name, other && /\.zip$/i.test(name) ? wordsFor(-24)[1] : e instanceof DicomError ? e.message : 'The file could not be read.']; problems.push(p);
+        if (zip) if (other) zip.junk.push(p); else zip.hits++;
+      }
+      if (done % 20 === 0) tell({ progress: done / sources.length });
     }
-    if (s !== S) throw GONE; s.stacks = stacks(s.files);
-    return { problems, series: s.stacks.map(({ slices, unsure, placed }) => {
-      return { channels: slices[0].file.channels, unsure, placed, rows: rowsOf(slices), texts: shared(slices) };
+    if (s !== S) throw GONE; s.stacks = stacks(s.files); let total = sources.length - zips.length;
+    // A ZIP with nothing for this viewer in it is one line, not one for each of its files.
+    for (const z of zips) if (!z.hits) { total -= z.junk.length - 1; problems.splice(problems.indexOf(z.junk[0]), z.junk.length, [z.name, wordsFor(-27)[1]]); }
+    return { problems, total, series: s.stacks.map(({ slices, unsure, placed }) => {
+      return { channels: slices[0].file.channels, unsure, placed, rows: rowsOf(slices), texts: shared(slices), numbers: slices.map(x => x.file.number * 2 ** 24 + x.frame) };
     }) };
   },
   async painter(s, stack, index) {

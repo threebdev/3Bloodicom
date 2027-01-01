@@ -131,7 +131,40 @@ export const pieceOf = blob => (blob.size > 2 * PIECE ? new Blob([blob.slice(0, 
 /** @internal Open a file by that piece. It is then as after `release`. Where the piece does not tell everything, the whole file is read. */
 export async function openPiece(blob, piece) {
   await load(); const b = new Uint8Array(piece); if (b.length === blob.size) return new DicomFile(b);
-  const head = b.subarray(0, PIECE), tail = b.subarray(PIECE); return run(m => m.x.dcm_enough(...m.put(head), ...m.put(tail), blob.size)) ? new DicomFile(head, tail, blob.size) : open(blob);
+  const head = b.subarray(0, PIECE), tail = b.subarray(PIECE); return check(run(m => m.x.dcm_enough(...m.put(head), ...m.put(tail), blob.size))) ? new DicomFile(head, tail, blob.size) : open(blob);
+}
+
+// ---- ZIP files ----
+
+const part = async (blob, from, to) => new Uint8Array(await blob.slice(from, to).arrayBuffer());
+/** One file inside a ZIP. It is unpacked each time it is asked for, and its check sum is looked at each time. */
+class ZipEntry {
+  /** @internal How many times larger it is than what lies in the ZIP. */
+  get puffed() { return this.size / Math.max(1, this._.packed); }
+  constructor(blob, name, [bad, at, packed, size, crc, deflated]) { this.name = name; this.size = size; this.error = bad ? new DicomError(bad) : null; this._ = { blob, at, packed, crc, deflated }; }
+  /** Its bytes as they lie in the ZIP. */
+  async _lie() { if (this.error) throw this.error; const { blob, at, packed } = this._, head = await part(blob, at, at + 30), from = at + check(run(m => m.x.dcm_zip_begins(...m.put(head)))); return blob.slice(from, from + packed); }
+  /** @internal The beginning, as `pieceOf` gives it, of a file that was not packed; nothing for one that has to be unpacked. A large one that is no DICOM file fails here. */
+  async piece() {
+    const lie = await this._lie(); if (!this._.deflated) return lie.size > 2 * PIECE ? pieceOf(lie) : this.arrayBuffer(); if (this.size < 4e6) return null;
+    const d = await part(lie, 0, 65536); run(m => { const p = m.tmp(140); check(m.x.dcm_unzip(...m.put(d), this.size, 0, p, 140)); check(m.x.dcm_enough(p, 140, 0, 0, this.size)); }); return null;
+  }
+  async arrayBuffer() {
+    const { crc, deflated, packed } = this._, d = new Uint8Array(await (await this._lie()).arrayBuffer()), { size } = this; if (d.length !== packed) throw new DicomError(-22);
+    return run(m => { const p = deflated ? m.tmp(size) : 0; check(m.x.dcm_unzip(...m.put(d), size, crc, p, deflated ? size : 0)); return deflated ? new Uint8Array(m.buf, p, size).slice().buffer : d.buffer; });
+  }
+}
+
+/** The files in a ZIP, or null when `source` is none. Only its list is read; `open` takes each of the files. */
+export async function unzip(source, name = source?.name || '', read) {
+  await load(); const whole = source instanceof Blob ? null : view(source), start = whole || read || await part(source, 0, 132); // `read`: its beginning, where that is there already
+  const kind = run(m => m.x.dcm_is_zip(...m.put(start.subarray(0, 132)))) || (/\.zip$/i.test(name) && String.fromCharCode(...start.subarray(128, 132)) !== 'DICM' ? 1 : 0); if (!kind) return null;
+  const blob = whole ? new Blob([whole]) : source, end = await part(blob, Math.max(0, blob.size - 65633), blob.size); // ZIP_END in core/src/zip.blood
+  try {
+    const [at, size, base] = run(m => { const o = m.tmp(24); check(m.x.dcm_zip_list(...m.put(end), blob.size, o, 3)); return Array.from(m.f64(o, 3)); }), list = await part(blob, at, at + size);
+    const rows = run(m => { const l = m.put(list), n = check(m.x.dcm_zip_files(...l, base, blob.size, 0, 0)), o = m.tmp(n * 64); check(m.x.dcm_zip_files(...l, base, blob.size, o, n * 8)); return Array.from(m.f64(o, n * 8)); });
+    return Array.from({ length: rows.length / 8 }, (_, i) => { const r = rows.slice(8 * i, 8 * i + 8); return new ZipEntry(blob, new TextDecoder().decode(list.subarray(r[6], r[6] + r[7])), r); });
+  } catch (e) { throw kind === 2 && e.code === 'zip-damaged' ? new DicomError(-25) : e; }
 }
 
 export class DicomFile extends DataSet {

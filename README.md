@@ -14,7 +14,7 @@ The engine and everything the viewer decides are Blood. A thin layer of JavaScri
 
 *Brain MRI from CPTAC-LUAD, The Cancer Imaging Archive, [doi 10.7937/k9/tcia.2018.pat12tbs](https://doi.org/10.7937/k9/tcia.2018.pat12tbs), CC BY 4.0.*
 
-**Not for diagnosis.** This is not a certified medical device. Version 0.1.1.
+**Not for diagnosis.** This is not a certified medical device. Version 0.2.0.
 
 Download [`js/dist/viewer.script.js`](js/dist/viewer.script.js), save this page beside it and open it. No server is needed; the Open button takes your files:
 
@@ -23,6 +23,8 @@ Download [`js/dist/viewer.script.js`](js/dist/viewer.script.js), save this page 
 <script src="viewer.script.js"></script>
 <dicom-viewer style="display: block; height: 90vh"></dicom-viewer>
 ```
+
+A ZIP opens like the folder that is in it.
 
 On a website, `<dicom-viewer src="chest.dcm">` opens a file by its address. As a library, with the folder [`js/dist`](js/dist) (it is not on npm yet):
 
@@ -42,7 +44,7 @@ More: [the JavaScript API and the viewer](docs/API.md) · [Blood and the command
 ## Why this one, and why not
 
 Choose it when you want films on a web page without a build system. The usual trouble with browser DICOM is setting up
-bundlers, workers and codec files; here it is one script of 680 KB (479 KB zipped) with every codec inside. It also says what a
+bundlers, workers and codec files; here it is one script of 739 KB (520 KB zipped) with every codec inside. It also says what a
 length rests on, which matters on X-rays, and one engine does reading, showing, exporting, changing and de-identifying.
 
 Choose something else when you need:
@@ -54,6 +56,47 @@ Choose something else when you need:
 - **Old browsers**: it needs Chrome or Edge 103, Firefox 113 or Safari 16.4, going by the functions it uses; the oldest of these have not
   been tried. In Node 20.12 or later.
 - **Python**: [pydicom](https://pydicom.github.io). It is what this library was checked against.
+
+## X-rays day by day
+
+Open the films of one patient, a folder or a ZIP, and press **Days**. The films stand in one place in the order of their days: the slider, the wheel, the arrow keys
+or a drag with Slices go from day to day.
+
+**Match** lays them on each other. Tap one bone high on the spine and one low on it, then the same two on another day. A magnifier helps, and a spot can be
+moved afterwards. From then on both films are drawn at the same place, size and tilt, zoom and shift stay while the days change, and with **2** they stand side by
+side and move together. A third film needs only its own two taps.
+
+**Add** puts more films to the open ones, as if all had been opened together: today's film joins the days of last week. The view, and the spots, lines, brightness and scales that
+you have set, stay with their films. **Open** starts anew.
+
+- **Only the drawing changes.** Every length is still read on its own film and its own scale.
+- **The words over each film say what was done:** "Matched by your 2 spots to 1 Dec 2026: drawn 4% larger, tilted 3°". A film without spots says "Not matched".
+- **Never two patients.** Films are offered together only when the files say that they are of one patient. When the files leave it open, as with newborns,
+  the viewer asks about the patient on show and lists every film it means, with name, number, birth date, sex and day. "One patient" holds for those films and for no others: a
+  film that is added later stays out until you are asked about it too, even one under the same name and number.
+  Until you say yes, films in doubt stay apart. While any film of a baby is open (its name says baby, or its birth date or age makes it younger than two), or of what may be one (a birth date that gives no age, because it lies after the film or is no proper date, and nothing else shows two years or more), films from two studies of
+  any other patient are not compared either: they may be that baby's, or its twin's, since babies' films are often filed under the mother's name. The mark "twin?" stays, and the word can be taken back. Your word holds for one patient at a time. Films that are
+  surely of two are never offered. Films that share a study number count as open, whatever else differs, because names and numbers are corrected afterwards.
+- **What it cannot see:** two babies whose films all lie under their mother's name count as one patient, because the files say so. Then the age beside the name is hers: "PATEL MEENA,
+  31 years old" over a newborn's chest means that nothing in the file tells whose film it is. Look at that before you compare. With names hidden
+  the age is hidden too. The same holds for a CT, MRI or PET series whose pictures give different ages, and for a word for baby that this
+  library does not know, such as MEENABABY in one word, NBORN or PRETERM. Its list was put together from general knowledge and has not been checked against the films of any hospital.
+- **An age in the file that does not go with the birth date is always said** when films are compared or a name stands over them, and in the question: "2 days old by the
+  file, 31 years by its birth date". An age that cannot be read stands there as the file has it.
+- **With films of several patients open it asks again** each time you go back to one of them. One patient at a time asks least.
+- **Films from the side** are kept apart from those from the front, where the file says how they were taken. Other parts of the body are not: a hand can stand among the
+  days of a chest, under its own name.
+- **Tap high first, then low.** The order tells the viewer which way up a film lies, so films stored on their side or upside down are laid right.
+
+A match is no measurement, and a shift between two films is no proof of a change:
+
+- **Check it by going back and forth:** the spine and the ribs beside it must stay in place. If you took the wrong vertebra on one film, they jump. When one spot of the
+  two is wrong, the sizes usually differ by more than the 12% at which the picture says "Check the spots"; for a film without a scale it says that the size was not checked. When both are wrong by the same number, it says nothing.
+- **Breath, a turned chest and a bent neck still move things.** On two public films of one man, 16 hours apart and matched so that the ribs lay on each other, the
+  diaphragm stood about 4 cm higher on the second: he had breathed in less. A tube's tip moves with the neck.
+- **Where the spine is too bright to see,** as in many films of grown-ups below the heart, change the brightness first, or take two other bones that lie far apart and
+  close to the film.
+- It was tried on 36 public films of 6 grown-ups (see below). **It has not been tried on films of newborns or children:** no public ones of one child on several days were found.
 
 ## CT and MRI studies
 
@@ -87,14 +130,13 @@ scanner gave, and opens T1, T1 with contrast, T2 and FLAIR (or the CT phases) si
   for the picture, and the words on brightness and zoom give way to the patient's name. Lines need a finger or a mouse, not the keyboard, and Clear takes all lines on a picture, not one. When other files are opened
   while many are still being read, the first ones are worked off before the new ones come.
   The event `dicom-measure` can tell a page a wrong length in two rare cases (docs/API.md); the screen and `viewer.state` are right.
-  A turn or mirror chosen on the first slice is undone when the three planes come. From the planes of a series without a position reference the way back leads to
-  the middle slice. While slices change quickly, the slice number and the brightness words can stand one drawing ahead of the picture.
   With Slab on and a phone held sideways, the name of the slab can lie partly on the slider of the two small planes.
 
 ## What it reads
 
 | | |
 |---|---|
+| Files | single ones, folders, and ZIPs of any size, packed the usual way or not at all. A ZIP inside a ZIP, one with a password and one split into parts are named, not opened |
 | Compression | none, RLE, JPEG (baseline and extended, 8 and 12 bit), JPEG Lossless, JPEG-LS, JPEG 2000, deflated files |
 | Pictures | 1 to 16 bit, signed or not, gray, RGB, YBR, palettes, several frames, overlays, brightness tables, also those of Agfa and GE X-ray machines that state too many bits |
 | Series | sorted by position, several scans or phases in one series, tilted scans, enhanced (many-frame) CT and MRI |
@@ -119,6 +161,8 @@ clear error, not a wrong picture. A file of many pictures that was cut short ope
 - **Reviews:** a first review found 60 faults, 24 of them serious, a second one 18, 4 of them serious, a third one 17, 3 of them serious, a fourth one 12, 1 of them serious, a fifth one 10, 2 of them serious, a sixth one 12, 1 of them serious, a seventh one 10, 1 of them serious, an eighth one 6, a ninth one 4 and a tenth one 16, none of them serious. The tenth one also pressed
   every button at five screen sizes, with mouse, finger and keyboard. An eleventh one looked only at the changes since and found 10, 1 of them serious, an old one;
   the check of its fixes found 3 more, none serious. A twelfth one looked at the changes for 0.1.1 and found 9, none serious.
+  A thirteenth one looked at the first form of 0.2.0 and found 16, 2 of them serious, a fourteenth at the second form and found 9, 1 of them serious, a fifteenth at the third form and found 10, 1 of them serious, a sixteenth at the fourth form and found 8, 1 of them serious, a seventeenth at the fifth form and found 10, 1 of them serious, an eighteenth at the sixth form and found 12, 1 of them serious.
+  A nineteenth one looked at the seventh form and found 11, none serious.
   Each serious one now has its own test.
 - **Screen:** the picture on screen, the exported PNG and the library agree in every pixel, in Chromium and in WebKitGTK (the
   engine family of Safari). A reviewer ran the viewer's tests of an earlier version in Firefox: 31 of 32 pass, the other one stops on the test's own
@@ -133,6 +177,12 @@ clear error, not a wrong picture. A file of many pictures that was cut short ope
   mark, 9 were mixed without a warning.
 - **What the sorting cannot see:** two scans that only touch or share one slice stay one stack. Two scans with gaps whose slices were
   numbered from place to place look like one when the files give no time. So look at the slice numbers when a scan was repeated.
+- **Films day by day:** 36 portable chest films of 6 grown-ups from COVID-19-NY-SBU (The Cancer Imaging Archive, doi 10.7937/TCIA.BBAG-2923, CC BY 4.0; none is included
+  here). For 20 of 24 pairs of neighbouring days a computer found the best fit of all bones, for 4 none; with spots at places that this fit gives, ribs and spine stayed in place in the
+  three pairs looked at. Between the days the size differed by at most 7% and the tilt by up to 15 degrees. Nobody has yet tapped real films by hand in a test.
+- **ZIPs:** made-up ones, each byte of one changed in turn, and real ones up to 4.7 GB, of which only the list and the films are read.
+- **Random presses:** about 55,000 on films of three made-up patients, looking after each whether the name and day over a film are those of the picture under them; and films opened and added
+  in random parts, whether spots, lines and brightness are still with their films.
 - **Cross-sections:** made-up scans with a known ball in a known place, straight and tilted.
 
 `js/test` and `core/src/*tests.blood` hold what can be shipped; the public files themselves are not included.

@@ -25,17 +25,24 @@ pub fn code(b: bloodicom.Bad) -> i32 {
         .Letters => -17,
         // -18 to -20 belong to the JavaScript side.
         .Hidden => -21,
+        .BrokenZip => -22,
+        .LockedZip => -23,
+        .OtherZip => -24,
+        .SplitZip => -25,
+        .HugeZip => -26,
+        .EmptyZip => -27,
     }
 }
 
 const ALL_BAD: [bloodicom.Bad; 17] = [.NotDicom, .Truncated, .TooDeep, .TooManyElements, .NoPixels, .BadSize, .BadCodec, .UnsupportedCodec, .UnsupportedPixels, .FrameOutOfRange, .BufferTooSmall, .NoSuchTag, .BadValue, .LockedTag, .NotAllowed, .NoSeries, .Letters]
+const LATE_BAD: [bloodicom.Bad; 7] = [.Hidden, .BrokenZip, .LockedZip, .OtherZip, .SplitZip, .HugeZip, .EmptyZip]
 const ALL_FROM: [bloodicom.ScaleFrom; 8] = [.Nothing, .Patient, .Corrected, .Detector, .Estimated, .Film, .Regions, .Unstated]
 
 /// Names and sentences: "name|sentence" for error -1 to -17, or for where a scale comes from, 0 to 7. 8 is a length
 /// outside the calibrated areas.
 @export("dcm_words_for") pub fn dcm_words_for(k: i32, mut out: [u8]) -> i32 {
-    let s = if k == -21 {
-        let b: bloodicom.Bad = .Hidden
+    let s = if k <= -21 && k >= -27 {
+        let b = LATE_BAD[(0 - k - 21).to_u64()]
         "${b.name()}|${b.message()}"
     } else if k < 0 && k >= -17 {
         let b = ALL_BAD[(0 - k - 1).to_u64()]
@@ -106,7 +113,10 @@ priv fn voi_of(v: [f64]) -> bloodicom.Voi {
 }
 
 /// 1 when the beginning and the last eight bytes of a file are enough to open it, see `bloodicom.enough`.
-@export("dcm_enough") pub fn dcm_enough(d: [u8], tail: [u8], size: f64) -> i32 { if bloodicom.enough(d, tail, size.to_u64()) { 1 } else { 0 } }
+@export("dcm_enough") pub fn dcm_enough(d: [u8], tail: [u8], size: f64) -> i32 {
+    let _ = bloodicom.begins(d, size.to_u64()) catch { e => return code(e) }
+    if bloodicom.enough(d, tail, size.to_u64()) { 1 } else { 0 }
+}
 
 /// The header as rows of five numbers: tag, VR, depth, offset, length. Returns the row count.
 @export("dcm_tags") pub fn dcm_tags(d: [u8], mut out: [u32]) -> i32 {
@@ -187,6 +197,53 @@ priv fn voi_of(v: [f64]) -> bloodicom.Voi {
     if doc.syntax.len >= 22 { for i in at + 19..at + 22 { full[i] = 0 } }
     if out.len() >= full.len() { for i in 0..full.len() { out[i] = full[i] } }
     full.len().to_i32()
+}
+
+/// ZIP files, see core/src/zip.blood. Does a file that begins like this hold others? 0 no, 1 yes, 2 a part of a split one.
+@export("dcm_is_zip") pub fn dcm_is_zip(d: [u8]) -> i32 { bloodicom.is_zip(d).to_i32() }
+
+/// Where its list of files lies: `out` takes place, length and base.
+@export("dcm_zip_list") pub fn dcm_zip_list(end: [u8], total: f64, mut out: [f64]) -> i32 {
+    if out.len() < 3 { return -11 }
+    let l = bloodicom.zip_list_at(end, total.to_u64()) catch { e => return code(e) }
+    out[0] = l.at.to_f64()
+    out[1] = l.size.to_f64()
+    out[2] = l.base.to_f64()
+    0
+}
+
+/// The files in it, 8 numbers each: error or 0, place, packed length, length, check sum, 1 when deflated, place and length of its name.
+@export("dcm_zip_files") pub fn dcm_zip_files(list: [u8], base: f64, total: f64, mut out: [f64]) -> i32 {
+    let all = bloodicom.zip_files(list, base.to_u64(), total.to_u64()) catch { e => return code(e) }
+    if out.len() >= all.len() * 8 {
+        for i in 0..all.len() {
+            let z = all[i]
+            let bad: i32 = if z.bad is .Some(b) { code(b) } else { 0 }
+            let row = [bad.to_f64(), z.at.to_f64(), z.packed.to_f64(), z.size.to_f64(), z.crc.to_f64(), flag(z.deflated), z.name.to_f64(), z.name_len.to_f64()]
+            for k in 0..8u64 { out[i * 8 + k] = row[k] }
+        }
+    }
+    all.len().to_i32()
+}
+
+/// How far behind the beginning of a file's own header its bytes begin.
+@export("dcm_zip_begins") pub fn dcm_zip_begins(head: [u8]) -> i32 {
+    let n = bloodicom.zip_begins(head) catch { e => return code(e) }
+    n.to_i32()
+}
+
+/// Unpack one file into `out`, which has its full length. A file that was not packed is only checked, and `out` is empty.
+/// `out` shorter than `size` takes only the beginning, unchecked.
+@export("dcm_unzip") pub fn dcm_unzip(d: [u8], size: f64, crc: f64, mut out: [u8]) -> i32 {
+    if out.len() == 0 { return if bloodicom.zip_right(d, crc.to_u32()) { 0 } else { code(.BrokenZip) } }
+    let all: Vec<u8> = []
+    if out.len().to_f64() < size {
+        all = bloodicom.unzipped_start(d, out.len()) catch { e => return code(e) }
+    } else {
+        all = bloodicom.unzipped(d, out.len(), crc.to_u32()) catch { e => return code(e) }
+    }
+    for i in 0..all.len() { out[i] = all[i] }
+    0
 }
 
 /// Decode a frame into `px` (width * height * samples values).

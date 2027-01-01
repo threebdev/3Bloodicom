@@ -198,8 +198,8 @@ test "brightness feels the same on every kind of picture, screen and browser" {
 
 test "nonsense from the page is ignored" {
     let v = study()
-    let names = ["down", "up", "move", "wheel", "frame", "painted", "lens_frame", "probed", "size", "shown", "not_shown", "solid_ready", "solid_failed", "series", "focus", "slide", "do", "key", "menu", "pick", "set", "tick", "calibrate", "hide", "export", "ask", "state", "stop", "begin", "start", "resized", "opening", "left", "unread"]
-    let words = ["", "flip", "layout=6", "layout=planes", "index=", "stack=", "point=", "window=", "tool=angle", "presets", "thick", "play", "solid", "contrast", "wipe", "save", "matrix", "body", "from_body", "a", "Delete", "auto", "a\u{1e}b"]
+    let names = ["down", "up", "cancel", "numbers", "vouch", "unvouch", "move", "wheel", "frame", "painted", "lens_frame", "probed", "size", "shown", "not_shown", "solid_ready", "solid_failed", "series", "focus", "slide", "do", "key", "menu", "pick", "set", "tick", "calibrate", "hide", "export", "ask", "state", "stop", "begin", "start", "resized", "opening", "left", "unread"]
+    let words = ["", "flip", "layout=6", "layout=planes", "index=", "stack=", "point=", "window=", "tool=angle", "presets", "thick", "play", "solid", "contrast", "wipe", "save", "matrix", "body", "from_body", "a", "Delete", "auto", "a\u{1e}b", "layout=days", "match=", "tool=match", "days", "match"]
     let r: u32 = 3
     for n in 0..20000u64 {
         let x: Vec<f64> = []
@@ -211,7 +211,7 @@ test "nonsense from the page is ignored" {
         }
         r = r.wrapping_mul(1664525).wrapping_add(1013904223)
         let what = names[((r >> 16) % 34).to_u64()]
-        tell(mut v, what, x, words[((r >> 8) % 23).to_u64()])
+        tell(mut v, what, x, words[((r >> 8) % 28).to_u64()])
         if n % 50 == 0 { for k in 0..v.panes.len() { if v.panes[k].ticket != 0 { deliver(mut v, k) } } }
         if n % 400 == 0 { v = study() }
         let _ = said(mut v)
@@ -308,7 +308,10 @@ test "with several patients open every place and entry says whose it is" {
 test "names that say baby, and names that are none" {
     for n in ["BABY", "BABY OF^MEENA", "BABYOFMEENA", "Meena^B/O", "B/0 MEENA", "B.O. MEENA", "B O MEENA", "BO^MEENA", "Baby1 Patel", "TWIN-2^MEENA", "TWIN2", "New Born^Patel", "NEWBORN", "Patel^Infant", "S/O RAMESH", "D/O RAMESH", "BB^MEENA", "Patel^Boy", "RN DE MARIA"] { assert baby_name(n) && !no_name(n) }
     for n in ["BB MEENA", "NB MEENA", "INFANT MEENA", "SMITH^BOY", "SMITH^GIRL A", "MEENA MALE CHILD", "BO MEENA", "MEENA S/O", "B/OF MEENA", "JUST BORN MEENA", "RECEM NASCIDO MARIA"] { assert nursery(n) }
-    for n in ["KUMAR S/O RAMESH", "SON^HEUNG", "CHILD^LEE", "O^BRIEN", "RN^SMITH"] { assert !nursery(n) }
+    // Short forms, glued and numbered; and words that now and then are a grown-up's surname: that costs one question.
+    for n in ["B/OMEENA PATEL", "PATEL^B/OMEENA", "N/B MEENA", "B/B MEENA", "M/CH MEENA", "F/CH OF MEENA", "S/OMEENA PATEL", "D/OMEENA PATEL", "બી/ઓ મીના", "NB1 MEENA", "BB2 MEENA", "BOY1 MEENA", "TW1 MEENA", "T1 MEENA PATEL", "MEENA PATEL B1", "BEBY OF MEENA", "BABA OF MEENA", "MEENA CHILD", "CHILD^LEE", "BALAK MEENA", "MEENA KA BETA", "બેબી ઓફ મીના", "નવજાત મીના", "बेबी मीना"] { assert nursery(n) }
+    for n in ["JACOB/OLIVER", "KHAN/BILAL", "JOHN/BROWN", "YUSUF/CHAUDHARY", "ALAM/CHAND", "MEENA D/O RAMESH"] { assert !nursery(n) }
+    for n in ["KUMAR S/O RAMESH", "SON^HEUNG", "O^BRIEN", "RN^SMITH"] { assert !nursery(n) }
     for n in ["", "^", "UNKNOWN", "Anonymous", "No Name", "X^X"] { assert no_name(n) }
     for n in ["SHAH^AARAV", "Patel^Bobby", "Patel^Sonal", "Boghosian^Ann", "Doshi^Orla", "Li^Bao"] { assert !baby_name(n) && !no_name(n) }
 }
@@ -423,7 +426,7 @@ test "the first file of a series does not speak for the others" {
     // Every tag of the shared list is one of the series' tags.
     for x in SHARED_TAGS.split(",") { assert SERIES_TAGS.split(",").contains(x) }
     for x in FILM_TAGS.split(",") { assert SHARED_TAGS.split(",").contains(x) }
-    assert SERIES_TAGS.split(",").len() + 3 == SERIES_TEXTS && PICTURE_TAGS.split(",").len() + 1 == PICTURE_TEXTS
+    assert SERIES_TAGS.split(",").len() + 4 == SERIES_TEXTS && PICTURE_TAGS.split(",").len() + 1 == PICTURE_TEXTS
 }
 
 test "a scale set by hand comes from a line on the film on show, and lines on other films keep their own length" {
@@ -457,7 +460,7 @@ test "nothing of the patient before stays in the list" {
     assert said(mut v).contains("AX T1 +C")
     tell(mut v, "opening", [1.0], "")
     let out = said(mut v)
-    assert out.contains("[\"list\",[],\"\"]") && !out.contains("AX T1")
+    assert out.contains("[\"list\",[],\"\",false]") && !out.contains("AX T1")
 }
 
 test "films from different days carry their dates" {
@@ -594,4 +597,311 @@ test "the rule for days and times" {
     let next = When { own: "120261202091000", date: "20261202", time: "" }
     let late = When { own: "120261201235959", date: "20261201", time: "" }
     assert copy.order() < next.order() && late.order() < next.order() && copy.order() < late.order()
+}
+
+// ---- The rule for comparing, against a plain model of it ----
+//
+// Six films, each in a study of its own, in eight wards. Every way to open some of them, add others, ask, answer and take the answer back is
+// gone through. What is right stands here in plain lists, written from the README and not worked out from names, so that a mistake in
+// the viewer's reading of names, numbers, sex or dates cannot hide in the model as well.
+
+/// One film: number, name, birth date, sex, age.
+priv fn ward(n: u64) -> [(str, str, str, str, str); 6] {
+    let mother = ("P5", "PATEL^MEENA", "19950612", "F", "")
+    match n {
+        // Nobody's sex is given. 2 and 3 are of a baby with the mother's number, 4 and 5 of another baby.
+        0 => [("P5", "PATEL^MEENA", "19950612", "", ""), ("P5", "PATEL^MEENA", "19950612", "", ""), ("P5", "BABY OF MEENA", "20261130", "", ""), ("P5", "BABY OF MEENA", "20261130", "", ""), ("Z4", "BABY OF ASHA", "20261120", "", ""), ("Z4", "BABY OF ASHA", "20261120", "", "")],
+        // The mother is a woman, her baby a boy, the other one a girl.
+        1 => [mother.clone(), mother.clone(), ("P5", "BABY OF MEENA", "20261130", "M", ""), ("P5", "BABY OF MEENA", "20261130", "M", ""), ("Z4", "BABY OF ASHA", "20261120", "F", ""), ("Z4", "BABY OF ASHA", "20261120", "F", "")],
+        // Twins, a boy (2) and a girl (3), the boy again under a number of his own (4), and another baby (5).
+        2 => [mother.clone(), mother.clone(), ("P5", "BABY OF MEENA PATEL", "20261130", "M", ""), ("P5", "BABY OF MEENA PATEL", "20261130", "F", ""), ("B7", "BABY OF MEENA PATEL", "20261130", "M", ""), ("Z4", "BABY OF ASHA", "20261120", "", "")],
+        // Babies' films that name the mother's birth date: with a short word for baby (2), or with only the age to tell (3). One without any birth
+        // date (4), and a man (5).
+        3 => [mother.clone(), mother.clone(), ("P5", "B/OMEENA PATEL", "19950612", "M", ""), ("P5", "PATEL^MEENA", "19950612", "M", "002D"), ("P5", "BABY OF MEENA", "", "", ""), ("K1", "SHAH^ANIL", "19700203", "M", "")],
+        // A boy of eight with a record of his own (2, 3), a baby with a number of its own (4), and a film under the mother's name without a birth date (5).
+        4 => [mother.clone(), mother.clone(), ("K2", "SHAH^AARAV", "20180203", "M", ""), ("K2", "SHAH^AARAV", "20180203", "M", ""), ("B7", "BABY OF MEENA PATEL", "20261130", "M", ""), ("P5", "PATEL^MEENA", "", "F", "")],
+        // Grown-ups named after their father: the mother (0, 1), a boy of hers under her number (2) and under his own (5), and a man (3, 4).
+        5 => [("P5", "MEENA D/O RAMESH PATEL", "19950612", "F", ""), ("P5", "MEENA D/O RAMESH PATEL", "19950612", "F", ""), ("P5", "BABY OF MEENA", "20261130", "M", ""), ("K7", "RAMESH S/O KANTILAL PATEL", "19900203", "M", ""), ("K7", "RAMESH S/O KANTILAL PATEL", "19900203", "M", ""), ("B7", "BABY OF MEENA", "20261130", "M", "")],
+        // Only ages: the mother (0, 1) and a film under her name of somebody two days old (2). A wife (3, 4), and a newborn with a name of his own (5).
+        6 => [("P5", "PATEL^MEENA", "", "F", "031Y"), ("P5", "PATEL^MEENA", "", "F", "031Y"), ("P5", "PATEL^MEENA", "", "F", "002D"), ("Q1", "MEENA W/O RAMESH", "19950612", "F", ""), ("Q1", "MEENA W/O RAMESH", "19950612", "F", ""), ("B9", "SHAH^AARAV", "20261128", "M", "")],
+        // A family name that is a word for a child (0, 1), her baby (2), a boy of five named after his father (3, 4), and a man in care of another (5).
+        _ => [("P5", "SON^JIYOUNG", "19950612", "F", ""), ("P5", "SON^JIYOUNG", "19950612", "F", ""), ("P5", "BABY OF SON JIYOUNG", "20261130", "M", ""), ("K3", "AARAV S/O RAMESH", "20211003", "M", ""), ("K3", "AARAV S/O RAMESH", "20211003", "M", ""), ("K5", "RAMESH C/O SURESH", "19800203", "M", "")],
+    }
+}
+
+/// Which films are a baby's; which films share a record by the files (as sets, one for each film); which could be of the patient of
+/// each film; and which two are surely of two patients. A set is a number: film 0 counts 1, film 1 counts 2, then 4, 8, 16, 32.
+struct Ward {
+    babies: u64
+    same: [u64; 6]
+    near: [u64; 6]
+    two: Vec<u64>
+}
+
+priv fn plain(n: u64) -> Ward {
+    match n {
+        0 | 1 => Ward { babies: 60, same: [3, 3, 4, 8, 16, 32], near: [15, 15, 15, 15, 48, 48], two: [] },
+        2 => Ward { babies: 60, same: [3, 3, 4, 8, 16, 32], near: [31, 31, 23, 11, 23, 32], two: [12, 24] },
+        3 => Ward { babies: 28, same: [3, 3, 4, 8, 16, 32], near: [31, 31, 31, 31, 31, 32], two: [] },
+        4 => Ward { babies: 16, same: [3, 3, 12, 12, 16, 32], near: [51, 51, 12, 12, 19, 35], two: [] },
+        5 => Ward { babies: 36, same: [3, 3, 4, 24, 24, 32], near: [7, 7, 39, 24, 24, 36], two: [] },
+        6 => Ward { babies: 36, same: [3, 3, 4, 24, 24, 32], near: [7, 7, 7, 24, 24, 32], two: [] },
+        _ => Ward { babies: 4, same: [3, 3, 4, 24, 24, 32], near: [7, 7, 7, 24, 24, 32], two: [] },
+    }
+}
+
+priv fn ward_film(mut v: Viewer, n: u64, i: u64, late: bool) {
+    let f = ward(n)[i]
+    let t = Vec.filled<str>(SERIES_TEXTS, "")
+    t[0] = "u$i"
+    t[1] = "DX"
+    t[2] = "Chest"
+    t[9] = f.0.clone()
+    t[10] = f.1.clone()
+    t[11] = "study $i"
+    t[28] = "2026120${i + 1}"
+    t[32] = f.2.clone()
+    t[33] = f.3.clone()
+    t[34] = f.4.clone()
+    let s = "f$i.dcm\u{1e}"
+    for k in 0..SERIES_TEXTS {
+        if k > 0 { s.push("\u{1f}") }
+        s.push(t[k])
+    }
+    let r: Vec<f64> = [i.to_f64(), 1.0, 2.0]
+    for x in slice_row(0.0, 1.0) { r.push(x) }
+    tell(mut v, "series", r, s)
+    // The worker counts on: what comes later has a higher number.
+    tell(mut v, "numbers", [i.to_f64() + (if late { 6.0 } else { 0.0 })], "")
+}
+
+priv const EACH: u64 = 1009
+
+priv fn in_it(set: u64, i: u64) -> bool { (set >> i) & 1 == 1 }
+
+/// All that is asked of the engine is answered.
+priv fn rest(mut v: Viewer) {
+    for _ in 0..9u64 { for k in 0..v.panes.len() { if v.panes[k].ticket != 0 { deliver(mut v, k) } } }
+    v.out = Out.new()
+}
+
+/// The model: the films that may be compared with film `i`, of those in `open`, when the user's yes listed those in `word`.
+priv fn model(w: Ward, open: u64, word: u64, i: u64) -> u64 {
+    if in_it(word, i) { return word & open }
+    // A film of a baby is open that is not of the same record.
+    if open & w.babies & (63 - w.same[i]) != 0 { return 1u64 << i }
+    w.same[i] & open & (63 - word)
+}
+
+/// The films that a question about film `i` lists: all that the files leave open; when two of those are surely two patients, only its own record.
+priv fn doubtful(w: Ward, open: u64, word: u64, i: u64) -> u64 {
+    let all = w.near[i] & open | model(w, open, word, i)
+    for t in w.two { if all & t == t && word & t != t { return w.same[i] & open | model(w, open, word, i) } }
+    all
+}
+
+/// Which of the six a picture is.
+priv fn film_no(v: Viewer, f: (u64, u64)) -> u64 { v.number(f.0, f.1).to_u64() % 6 }
+
+priv fn bits(v: Viewer, films: Vec<(u64, u64)>) -> u64 {
+    let n: u64 = 0
+    for f in films { n = n | (1u64 << film_no(v, f)) }
+    n
+}
+
+/// What the viewer thinks and shows, held against the model.
+priv fn agrees(v: Viewer, w: Ward, open: u64, word: u64) -> bool {
+    for a in 0..v.series.len() {
+        let i = film_no(v, (a, 0u64))
+        let set: u64 = 0
+        let laid: u64 = 1u64 << i
+        for b in 0..v.series.len() {
+            let j = film_no(v, (b, 0u64))
+            if v.one_patient((a, 0u64), (b, 0u64)) { set = set | (1u64 << j) }
+            if v.matches((a, 0u64), (b, 0u64)) { laid = laid | (1u64 << j) }
+        }
+        let want = model(w, open, word, i)
+        if set != want || laid != want || bits(v, v.dated((a, 0u64), false)) != want { return false }
+        let all = bits(v, v.dated((a, 0u64), true))
+        if all != doubtful(w, open, word, i) { return false }
+    }
+    // The days on show are one set, and the film in the place is one of them.
+    if v.days.len() > 0 {
+        let row = bits(v, v.days)
+        let .Some(f) = v.film_in(0) else { return false }
+        if row != model(w, open, word, film_no(v, f)) { return false }
+    }
+    // A question names all that it is about, and the film on show is among them.
+    if v.asking is .Some(q) {
+        let named: u64 = 0
+        for x in q.1 { named = named | (1u64 << (x.to_u64() % 6)) }
+        let .Some(f) = v.film_in(v.active) else { return false }
+        if named != doubtful(w, open, word, film_no(v, q.0)) || !in_it(named, film_no(v, f)) { return false }
+    }
+    true
+}
+
+/// One thing that the user does; 0 to 5: the days of that film. Then the answer to what stands on the screen: 0 none, 1 not sure, 2 yes.
+/// 6: two side by side. 7: take the yes back. The yes as it is afterwards.
+priv fn acts(mut v: Viewer, w: Ward, open: u64, word: u64, what: u64, answer: u64) -> u64 {
+    let now = word
+    if what < 6 {
+        tell(mut v, "set", [0.0], "layout=1")
+        rest(mut v)
+        for s in 0..v.series.len() { if film_no(v, (s, 0u64)) == what { tell(mut v, "pick", [s.to_f64()], "") } }
+        rest(mut v)
+        tell(mut v, "set", [0.0], "layout=days")
+        rest(mut v)
+    } else if what == 6 {
+        tell(mut v, "set", [0.0], "layout=2")
+        rest(mut v)
+    } else {
+        tell(mut v, "unvouch", [], "")
+        now = 0
+        rest(mut v)
+    }
+    if answer == 1 { tell(mut v, "unsure", [], "") }
+    if answer == 2 {
+        if v.asking is .Some(q) { now = doubtful(w, open, now, film_no(v, q.0)) }
+        tell(mut v, "vouch", [], "")
+    }
+    rest(mut v)
+    now
+}
+
+priv fn come(mut v: Viewer, n: u64, films: u64, new: u64, back: bool) {
+    let add = new != 0
+    tell(mut v, "opening", [2.0, if add { 1.0 } else { 0.0 }], "")
+    // The page hands over all that is open, in the order in which it came.
+    for k in 0..6u64 {
+        let i = if back { 5 - k } else { k }
+        if in_it(films | new, i) { ward_film(mut v, n, i, in_it(new, i)) }
+    }
+    tell(mut v, "start", [], if add { "stay" } else { "1" })
+    for s in 0..v.series.len() { if v.spots((s, 0u64)).is_none() { v.spotted.push(Spots { s, i: 0, n: 2, p: [(50.0, 20.0), (50.0, 80.0)], w: 100.0, h: 100.0, ax: 1.0, ay: 1.0, mm: 1.0 }) } }
+    v.others = .None
+    rest(mut v)
+}
+
+test "which films may be compared: every way through a small ward, against the plain rule" {
+    let ways: u64 = 0
+    for n in 0..8u64 {
+    let w = plain(n)
+    for open in 1..64u64 { for add in 0..64u64 {
+        if open & add != 0 { continue }
+        for one in 0..8u64 { for two in 0..8u64 {
+            // Each act on a film that is there, and side by side only when there is more than one.
+            if (one < 6 && !in_it(open, one)) || (two < 6 && !in_it(open | add, two)) { continue }
+            for says in 0..9u64 {
+                if (one > 5 && says % 3 == 1) || (two > 5 && says / 3 == 1) { continue }
+                // One in EACH of them, always the same ones, to keep this short; all were gone through when this was written.
+                ways += 1
+                if ways % EACH != 0 { continue }
+                let v = Viewer.new()
+                v.panes[0].w = 400.0
+                v.panes[0].h = 400.0
+                come(mut v, n, open, 0, ways % 2 == 0)
+                let word: u64 = 0
+                assert agrees(v, w, open, word)
+                word = acts(mut v, w, open, word, one, says % 3)
+                assert agrees(v, w, open, word)
+                if add != 0 {
+                    come(mut v, n, open, add, ways % 2 == 0)
+                    assert agrees(v, w, open | add, word)
+                }
+                word = acts(mut v, w, open | add, word, two, says / 3)
+                assert agrees(v, w, open | add, word)
+            }
+        } }
+    } }
+    }
+    assert ways > 1000
+}
+
+/// A film with these details, in a study of its own.
+priv fn told_as(who: str, id: str, sex: str, born: str, years: str, study: str, date: str) -> Series { made(0.0, false, [(0, study.clone()), (1, "DX"), (9, id.clone()), (10, who.clone()), (11, study.clone()), (28, date.clone()), (32, born.clone()), (33, sex.clone()), (34, years.clone())]) }
+
+test "while a baby's film is open, no name, number, sex, birth date or age lets two films of another record be compared" {
+    // Films that are a baby's by one sign or another.
+    let babies = [
+        told_as("BABY OF MEENA PATEL", "P5", "M", "20261130", "", "B", "20261202"), told_as("BABY OF MEENA PATEL", "P5", "F", "20261130", "", "B", "20261202")
+        told_as("BABY OF MEENA PATEL", "B7", "", "20261130", "", "B", "20261202"), told_as("B/O MEENA PATEL", "P5", "M", "19950612", "", "B", "20261202")
+        told_as("SHAH^AARAV", "B9", "M", "20261128", "", "B", "20261202"), told_as("PATEL^MEENA", "P5", "F", "19950612", "002D", "B", "20261202")
+        told_as("BABY", "", "", "", "", "B", "20261202"), told_as("RIYA S/O MEENA", "B8", "", "", "", "B", "20261202"), told_as("", "", "", "20261130", "", "B", "20261202")
+        told_as("PATEL^MEENA", "P5", "F", "19950612", "2D", "B", "20261202"), told_as("PATEL^MEENA", "P5", "F", "20261201", "", "B", "20200101"), told_as("PATEL^MEENA", "P5", "F", "2026.12.01", "", "B", "20261202"), told_as("PATEL^MEENA", "P5", "F", "20261201", "", "B", "")
+        several("Chest\u{1d}\u{1d}20261202\u{1d}\u{1c}Chest\u{1d}\u{1d}20261204\u{1d}004D")
+    ]
+    for b in babies { assert b.baby }
+    let compared: u64 = 0
+    let apart: u64 = 0
+    for who in ["PATEL^MEENA", "MEENA D/O RAMESH", "MEENA W/O RAMESH", "MEENA C/O RAMESH", "RAMESH S/O KANTILAL", "SON^JIYOUNG", "SMT MEENA", "KHAN/BILAL", "BABA RAMDEV", "BABY THOMAS", "BABY OF MEENA PATEL", "LEE^CHILD", "SHAH^AARAV", "RN^SMITH", "DAUGHTER^ANNA", "", "UNKNOWN"] {
+        for id in ["P5", "B7", "K1", "", "999"] { for sex in ["", "M", "F", "O"] { for born in ["19950612", "20180203", "20250601", "19700101", "", "x"] { for years in ["", "031Y", "008Y", "018M", "002D"] {
+            let a = told_as(who, id, sex, born, years, "A", "20261201")
+            let c = told_as(who, id, sex, born, years, "C", "20261203")
+            if a.key == c.key { compared += 1 }
+            for b in babies {
+                let all: Vec<Series> = [a.clone(), c.clone(), b.clone()]
+                sort_out(mut all)
+                assert all[0].set != all[2].set && all[1].set != all[2].set
+                // None of these babies' films ever counts to the other record by itself.
+                assert a.key != b.key && all[0].set != all[1].set
+                apart += 1
+            }
+        } } } }
+    }
+    assert compared > 1000 && apart > 90000
+}
+
+/// Two films in one series under the mother's details, see SERIES_TEXTS.
+priv fn several(films: str) -> Series {
+    let t = Vec.filled<str>(SERIES_TEXTS, "")
+    t[1] = "DX"
+    t[9] = "P5"
+    t[10] = "PATEL^MEENA"
+    t[11] = "S"
+    t[28] = "20261202"
+    t[32] = "19950612"
+    t[33] = "F"
+    t[40] = "$films"
+    let r: Vec<f64> = []
+    for _ in 0..2u64 { for x in slice_row(0.0, 1.0) { r.push(x) } }
+    Series.new(0, r, 1, 2, "", t)
+}
+
+test "one sign is enough for a baby's film, and nothing beside it takes that back" {
+    for who in ["PATEL^MEENA", "MEENA D/O RAMESH", "SON^JIYOUNG", "KHAN/BILAL", "BABA RAMDEV", "", "UNKNOWN"] { for sex in ["", "M", "F"] {
+        for x in [("20261130", ""), ("20250601", ""), ("", "002D"), ("", "010W"), ("19950612", "002D"), ("20261130", "031Y"), ("19950612", "018M")] { assert told_as(who, "P5", sex, x.0, x.1, "A", "20261201").baby }
+    } }
+    for who in ["BABY OF MEENA", "B/OMEENA", "MEENA TWIN 1", "S/O MEENA", "NB MEENA"] { for born in ["", "19950612", "20180203"] { for years in ["", "031Y"] { assert told_as(who, "P5", "F", born, years, "A", "20261201").baby } } }
+    // Ages as some programs write them, beside the mother's birth date.
+    for years in ["2D", "02D", "002d", "0002D", "2 D", "2 DAYS", "048H", "9W", "18M", "0Y"] { assert told_as("PATEL^MEENA", "P5", "F", "19950612", years, "A", "20261201").baby }
+    // A birth date from which no age comes out, unless something else shows two years.
+    for (born, date) in [("20261203", "20261202"), ("20261201", "20200101"), ("20261201", ""), ("2026.12.01", "20261202"), ("2026-12-01", "20261202"), ("01122026", "20261202"), ("20122026", "20261222"), ("1.12.26", "20261202"), ("19950612", ""), ("20250000", "20261202")] {
+        assert told_as("PATEL^MEENA", "P5", "F", born, "", "A", date).baby && told_as("PATEL^MEENA", "P5", "F", born, "002D", "A", date).baby && !told_as("PATEL^MEENA", "P5", "F", born, "031Y", "A", date).baby
+    }
+    for (born, date) in [("1995", "20261202"), ("19950000", "20261202"), ("19950600", "20261202"), ("1995-06-12", "20261202"), ("1995.06.12", "20261202"), ("00000000", "20261202"), ("0", "20261202"), ("UNKNOWN", ""), ("", "")] { assert !told_as("PATEL^MEENA", "P5", "F", born, "", "A", date).baby }
+    // The film's own day, where the study has none.
+    for (born, own, baby) in [("20261201", "120261202100000", true), ("19950612", "120261202100000", false), ("19950612", "220261202100000", true)] {
+        assert made(0.0, false, [(0, "A"), (1, "DX"), (9, "P5"), (10, "PATEL^MEENA"), (11, "A"), (32, born.clone()), (38, own.clone())]).baby == baby
+    }
+    // Words that grown-ups' names hold as well count where nothing tells an age.
+    assert told_as("KUMAR S/O RAMESH", "P5", "M", "", "", "A", "20261201").baby && !told_as("KUMAR S/O RAMESH", "P5", "M", "19550612", "", "A", "20261201").baby && !told_as("KUMAR S/O RAMESH", "P5", "M", "", "071Y", "A", "20261201").baby
+    // Several films in one series, and only one of them says how old.
+    for texts in ["Chest\u{1d}\u{1d}20261202\u{1d}002D\u{1c}Chest\u{1d}\u{1d}20261204\u{1d}004D", "Chest\u{1d}\u{1d}20261202\u{1d}\u{1c}Chest\u{1d}\u{1d}20261204\u{1d}004D"] {
+        let s = several(texts)
+        // It is none of the mother's record, though name, number and birth date are hers.
+        assert s.baby && s.key != told_as("PATEL^MEENA", "P5", "F", "19950612", "", "A", "20261201").key && s.old(1) == "4 days old by the file, 31 years by its birth date"
+    }
+}
+
+test "the age over a film: whole years by the calendar, or the file's own number, or both when they do not go together" {
+    let day = "20261203"
+    for (born, years, want) in [
+        ("", "045Y", "45 years old"), ("", "002Y", "2 years old"), ("", "001Y", "1 year old"), ("", "036M", "36 months old"), ("", "010W", "10 weeks old"), ("", "005D", "5 days old"), ("", "", ""), ("", "abcY", "age in the file: abcY")
+        ("20231203", "", "3 years old"), ("20231204", "", "2 years old"), ("20241203", "", "2 years old"), ("20241204", "", "23 months old"), ("19951203", "", "31 years old"), ("19951204", "", "30 years old"), ("20131203", "", "13 years old")
+        ("20261201", "", "2 days old"), ("20261202", "", "1 day old"), ("20261203", "", "0 days old"), ("20261003", "", "2 months old"), ("20261004", "", "60 days old"), ("20270101", "", ""), ("20270101", "002D", "2 days old"), ("19950000", "031Y", "31 years old")
+        ("", "2D", "2 days old"), ("", "02D", "2 days old"), ("", "002d", "2 days old"), ("", "0002D", "2 days old"), ("", "2 D", "2 days old"), ("", "2 DAYS", "2 days old"), ("", "048H", "48 hours old"), ("", "31Y", "31 years old")
+        ("19950612", "2", "31 years old, age in the file: 2"), ("19950612", "D2", "31 years old, age in the file: D2"), ("", "00002D", "age in the file: 00002D"), ("19950612", "2D", "2 days old by the file, 31 years by its birth date")
+        ("19950612", "031Y", "31 years old"), ("19950612", "002D", "2 days old by the file, 31 years by its birth date"), ("20261201", "031Y", "31 years old by the file, 2 days by its birth date"),
+    ] { assert told_as("PATEL^MEENA", "P5", "F", born, years, "A", day).old(0) == want }
 }

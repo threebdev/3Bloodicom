@@ -4,8 +4,8 @@ import type { Bytes, Window, Scale, Region } from './index.js';
 export interface SeriesInfo { id: number; count: number; width: number; height: number; modality: string; /** What the files call it. A word that is not the same in all files of the series is left out. */ label: string; solid: boolean;
   /** What tells this set from others of the same series, such as 'TE 35'. */ extra: string; number: number; plane: string; /** The file's own words about contrast, '' when it says nothing. */ agent: string; /** Those words surely mean that contrast was given. */ contrast: boolean; /** It may mix phases that the files do not tell apart. */ unsure: boolean; /** Study date as stored, YYYYMMDD. */ date: string; /** Frame of reference: series of one patient that share it are linked. Differs between patients, see 'Whose pictures are they?' in docs/API.md. */ space: string; study: string; }
 export interface OpenResult { stacks: SeriesInfo[]; /** Files that could not be shown, [name, reason], and with 'partly shown' as a third entry files with fewer pictures than they say. */ problems: [string, string, 'partly shown'?][]; }
-export type Tool = 'light' | 'pan' | 'scroll' | 'cross' | 'length' | 'angle' | 'loupe';
-export type Layout = 1 | 2 | 4 | 6 | 'planes';
+export type Tool = 'light' | 'pan' | 'scroll' | 'cross' | 'length' | 'angle' | 'loupe' | 'match';
+export type Layout = 1 | 2 | 4 | 6 | 'planes' | 'days';
 export interface Shown {
   width: number; height: number; channels: number; frame: number; windows: Window[]; auto: Window; full: Window; scale: Scale; regions: Region[];
   overlays: number; compression: string; /** Values are Hounsfield units. */ hounsfield: boolean; bits: number; name?: string;
@@ -15,6 +15,8 @@ export interface Shown {
 export interface ViewerState {
   stack: number; index: number; window: Window; invert: boolean; turn: number; flip: boolean; zoom: number; info: Shown;
   measurements: { slice: number | string; points: [number, number][]; /** As it reads on its own film. */ text: string }[];
+  /** The two spots of the film on show, in its own pixels; once it lies in one frame with another film, how much larger it is drawn than its own scale says (null without a scale) and its tilt in degrees to the right. */
+  match: { points: [number, number][]; size: number | null; tilt: number | null } | null;
   layout: Layout; link: boolean; /** Crossing point in the body, in mm. */ point: [number, number, number] | null; panes: { stack: number | null; index: number | null }[];
 }
 type Source = string | URL | Blob | Bytes;
@@ -25,9 +27,10 @@ type Source = string | URL | Blob | Bytes;
  * cancel to keep the picture itself instead of downloading it.
  */
 export class DicomViewer extends HTMLElement {
+  /** `keep` adds to the open files; what was drawn or set by hand stays with its picture. */
   open(list: Source | Iterable<Source>, options?: { keep?: boolean; layout?: Layout | 'auto' }): Promise<OpenResult>;
   readonly state: ViewerState | null | undefined;
-  set(change: { index?: number; window?: Window; invert?: boolean; turn?: number; flip?: boolean; tool?: Tool; layout?: Layout; /** Put this series into the chosen place. */ stack?: number; link?: boolean; /** Go to this point of the body, in mm. */ point?: [number, number, number] }): Promise<void>;
+  set(change: { index?: number; window?: Window; invert?: boolean; turn?: number; flip?: boolean; tool?: Tool; layout?: Layout; /** Two spots of the film on show, in its own pixels, or an empty list to take them away. Films of one patient that have them are laid on each other. */ match?: [number, number][]; /** Put this series into the chosen place. */ stack?: number; link?: boolean; /** Go to this point of the body, in mm. */ point?: [number, number, number] }): Promise<void>;
   /** Resolves when everything asked for is on the screen. */
   idle(): Promise<void>;
   /**

@@ -74,6 +74,19 @@ This follows the Basic Profile of DICOM PS3.15, table E.1-1 (2026c), and empties
 files of one study still belong together. Files whose pixels cannot be looked into are refused. **Words that are part of the picture are not removed.** `burnedIn` repeats what
 the file claims about them, which can be wrong: look at the pictures. See [SECURITY.md](../SECURITY.md).
 
+## ZIP files
+
+```js
+for (const entry of await unzip(zipFile) ?? []) {      // null when it is no ZIP
+  if (entry.error) console.log(entry.name, entry.error.message);
+  else films.push(await open(entry));
+}
+```
+
+Only the list at the end of the ZIP is read at first, and each file is unpacked when it is asked for, so a large ZIP needs little memory. Every file is held against its
+length and check sum in the list; nothing longer than that is unpacked. Folders, empty files and what macOS puts beside each file are left out. `unzip` fails when the ZIP is
+damaged, split, or locked with a password throughout. The viewer opens ZIPs by itself.
+
 ## Many files at once
 
 `file.release()` keeps the header and lets go of the pixels. Tags, windows, scale and place still work. Before anything that
@@ -116,7 +129,7 @@ names write them, the references say nothing and are left out.
 Whatever is wrong with a file ends in a `DicomError` with a `code` for programs and a `message` fit to show. Codes:
 `not-dicom cut-short too-deep too-many-elements no-picture bad-size bad-compression unsupported-compression
 unsupported-pixels no-such-frame size-mismatch no-such-tag bad-value locked-tag not-allowed not-a-volume character-set
-no-memory needs-load released hidden-marks engine`.
+no-memory needs-load released hidden-marks engine zip-damaged zip-locked zip-unsupported zip-split zip-too-large zip-empty`.
 
 # The viewer
 
@@ -129,10 +142,10 @@ no-memory needs-load released hidden-marks engine`.
 
 | | |
 |---|---|
-| Attributes | `src` (addresses, separated by spaces), `bare` (no bars), `no-open` (no Open button), `hide-patient` (no name, number, birth date, study description or file name on the screen or in the name of a saved picture), `layout`: `1`, `2`, `4`, `6`, `planes` or `auto`. Auto opens several CT or MRI series side by side, a lone one in three planes, and an X-ray alone. While three planes are built, one slice is on show and in use, and `viewer.state` tells of that slice. |
-| `viewer.open(filesOrAddresses, { keep, layout })` | Files, bytes or addresses. Resolves with `stacks`, the series found, and `problems`, the files refused as `[name, reason]`; the screen names those too. A file that holds fewer pictures than it says is opened and stands there with a third entry, `'partly shown'`, and is named again when files are added to it. `keep: true` adds to the files that are open; lines, scales and brightness set by hand start anew all the same, and after an opening that failed there is nothing to add to. When `open` is called again while files are being opened, the last call wins, after the one before has come to its end. |
+| Attributes | `src` (addresses, separated by spaces), `bare` (no bars), `no-open` (no Open button), `hide-patient` (no name, number, birth date, study description or file name on the screen or in the name of a saved picture), `layout`: `1`, `2`, `4`, `6`, `planes`, `days` or `auto`. Auto opens several CT or MRI series side by side, a lone one in three planes, and an X-ray alone. While three planes are built, one slice is on show and in use, and `viewer.state` tells of that slice. |
+| `viewer.open(filesOrAddresses, { keep, layout })` | Files, bytes or addresses. Resolves with `stacks`, the series found, and `problems`, the files refused as `[name, reason]`; the screen names those too. A file that holds fewer pictures than it says is opened and stands there with a third entry, `'partly shown'`, and is named again when files are added to it. `keep: true` adds to the files that are open, as the button Add does: spots, lines on the pictures, scales and brightness set by hand stay with their pictures, though series and pictures can get other numbers. The view stays too, with turned and mirrored films, the slice and the crossing point; where films are looked at one by one it goes to the new film, among the days only to one of the same patient. `layout` changes that. Lines drawn on the three planes start anew. If a file cannot be fetched, nothing is added and what is open stays. After an opening that failed there is nothing to add to. When `open` is called again while files are being opened, the last call wins, after the one before has come to its end. |
 | `viewer.state` | Window, turn, zoom, measurements and facts of the picture on show; `null` while the chosen place is empty or loading. |
-| `viewer.set({ layout, stack, index, window, invert, turn, flip, tool, link, point })` | Change it. `stack` is the number of a series and goes into the chosen place. `point` is a place in the body, `[x, y, z]` in mm. |
+| `viewer.set({ layout, stack, index, window, invert, turn, flip, tool, link, point, match })` | Change it. `stack` is the number of a series and goes into the chosen place. `point` is a place in the body, `[x, y, z]` in mm. `layout: 'days'` goes through the X-rays of the patient on show in one place; when the files do not tell whether they are of one patient, it puts the question on the screen, with a list of the films it is about, which only the user can answer there, and `state.layout` stays as it was. `match: [[x, y], [x, y]]` sets the two spots of the film on show in its own pixels, the one nearer the head first, `[]` takes them away; `state.match` tells how it was laid. |
 | `await viewer.idle()` | Resolves when everything asked for is on the screen. |
 | `viewer.ask('screen', place, x, y)` | From picture to screen and back, for drawing over a picture: see `dist/viewer.d.ts`. |
 | `viewer.note(text, bad)`, `viewer.flash(text)`, `viewer.stop()` | A message over the picture; a short one below; stop a running loop. |
@@ -141,7 +154,7 @@ no-memory needs-load released hidden-marks engine`.
 | Events | `dicom-ready`, `dicom-change`, `dicom-measure`, `dicom-error`, `dicom-save`. Cancel `dicom-save` to keep the picture yourself: `event.detail.blob`. `dicom-measure` can hold a wrong length in two rare cases: a second finger touches the picture while one moves the end of a line, or the film changes by a key while the mouse holds an end. `viewer.state` is always right. |
 
 Keys: B bright, P move, S slices, M length, A angle, Z magnifier, V presets, I invert, R turn, F mirror, 0 fit, 1 actual
-size, X three planes, T two series, L link, E plain and contrast, C point, O marks, D details, K save, Delete clear, arrows for slices.
+size, X three planes, T two series, L link, E plain and contrast, C point, O marks, D details, K save, Delete clear, Y days, H match, arrows for slices or days.
 
 With Slab on, every plane says which slab it shows. The value under the pointer is that of the thin slice in the middle, not of the slab.
 
@@ -180,9 +193,9 @@ as, a yes and a no in one. Otherwise the words in a name only decide which serie
 
 **Whose pictures are they?** Two studies count as one patient only when number, name and birth date (or an age in the file) are all given and
 all the same, and the name is a person's own. In the first four months after birth no name counts as that, in any language, because it may be the
-mother's. One that says baby (BABY, B/O, BB, NB, INFANT, TWIN, GIRL) never does, whatever birth date stands beside it. A number without any digit but zero (NA, NIL,
+mother's. One that says baby (BABY, B/O, N/B, M/CH, BB, NB, INFANT, CHILD, TWIN, GIRL) never does, whatever birth date stands beside it. A number without any digit but zero (NA, NIL,
 000) or of one digit over and over (999), a birth date on a 1 January, as programs fill in, and one at odds with the age in the same file count as missing. There every study stands for itself. Series are linked only within one
-patient, when they also share the position reference. So a doubt links less, never more.
+patient, when they also share the position reference. So a doubt links less, never more. Which films may be compared day by day is one rule, written down in view/src/people.blood: those that the user's yes listed, and else those of one patient by the files, study by study while a baby's film is open that is not of the same record.
 
 With several patients open, every place and every entry in the list says whose it is: the name, and of number, birth date and sex what it takes to
 tell them apart. When all of that is equal, the day and time of the study do, and at last "study 1 of 2". What stays open is said in two words behind

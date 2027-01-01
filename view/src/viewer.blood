@@ -28,7 +28,7 @@ enum After {
 
 struct Look { voi: Option<bloodicom.Voi>, inv: bool }
 
-struct Home { list: Vec<u64>, n: u64, id: u64 }
+struct Home { list: Vec<u64>, n: u64, id: u64, turns: Vec<(u64, u64, bool)> }
 
 pub struct Viewer {
     pub series: Vec<Series>
@@ -50,6 +50,19 @@ pub struct Viewer {
     /// The user's own scales: series, picture (`ALL` for a series that lies in the body), mm per unit.
     known: Vec<(u64, u64, f64)>
     menu: Option<Menu>
+    // X-rays day by day, see days.blood: the films in the order of their days while they are gone through in one place; the spots on
+    // films; that a place lies in a common frame; that it was said once what a match is worth; the patients that are one by the user's word,
+    // and the series for which he was asked.
+    days: Vec<(u64, u64)>
+    spotted: Vec<Spots>
+    warped: bool
+    taught: bool
+    vouched: Vec<f64>
+    asking: Option<((u64, u64), Vec<f64>)>
+    /// What the user has done by hand, while files are added; see adding.blood.
+    held: Option<Held>
+    // The film for which it was last looked up whether there are others, and the answer.
+    others: Option<((u64, u64), bool)>
     /// The brightness settings in the open menu.
     offered: Vec<(str, bloodicom.Voi)>
     playing: bool
@@ -89,6 +102,7 @@ pub struct Viewer {
 }
 
 const PLANES: u64 = 3
+const DAYS: u64 = 7
 
 priv fn slab_of(i: u64) -> (str, f64, u32) {
     match i {
@@ -109,17 +123,18 @@ priv fn tool_name(t: Tool) -> str {
         .Length => "length",
         .Angle => "angle",
         .Loupe => "loupe",
+        .Match => "match",
     }
 }
 
 priv fn tool_of(s: str) -> Option<Tool> {
-    for t in [Tool.Light, .Pan, .Scroll, .Cross, .Length, .Angle, .Loupe] { if tool_name(t) == s { return .Some(t) } }
+    for t in [Tool.Light, .Pan, .Scroll, .Cross, .Length, .Angle, .Loupe, .Match] { if tool_name(t) == s { return .Some(t) } }
     .None
 }
 
 pub fn Viewer.new() -> Viewer {
     let v = Viewer {
-        series: [], panes: [], active: 0, tool: .Light, slab: 0, marks_on: true, link: true, fitted: true, point: .None, space: "", looks: [], notes: [], cut_notes: [[], [], []], known: [], menu: .None, offered: []
+        series: [], panes: [], active: 0, tool: .Light, slab: 0, marks_on: true, link: true, fitted: true, point: .None, space: "", looks: [], notes: [], cut_notes: [[], [], []], known: [], menu: .None, days: [], spotted: [], warped: false, taught: false, vouched: [], asking: .None, held: .None, others: .None, offered: []
         playing: false, after: .Nothing, ticket: 0, built: 0, probes: 0, solid: 0, grid: .None, cut_voi: bloodicom.Voi {}, cut_inv: false, building: .None, far: 0, late: .None, stay: false, sliding: false, home: .None, hide: false, side: false, people: [], names: [], films: [], told_of: .None, missed: (0.0, ""), bar: std.bytes.Bytes.new(), out: Out.new()
     }
     v.panes.push(Pane {})
@@ -188,6 +203,7 @@ fn Viewer.told(v: Viewer, k: u64, s: u64, p: Pic) -> str {
 
 /// Work out who is who among the series that are open.
 fn Viewer.meet(mut v: Viewer) {
+    sort_out(mut v.series)
     v.people = people_of(v.series)
     v.names = []
     for i in 0..v.series.len() { v.names.push(called(v.series, v.people, i)) }
@@ -362,6 +378,7 @@ fn Viewer.marked(mut v: Viewer) {
 }
 
 fn Viewer.buttons(mut v: Viewer) {
+    v.still_asked()
     let k = v.active
     let cut = v.cutting()
     let some = v.stack(k)
@@ -371,8 +388,14 @@ fn Viewer.buttons(mut v: Viewer) {
         many = v.series[s].count > 1
         if v.series[s].solid { solid = true }
     }
+    if v.days.len() > 0 { many = true }
     let linked = false
-    for a in 0..v.panes.len() { for b in 0..a { if v.together(a, b) { linked = true } } }
+    let framed = false
+    for a in 0..v.panes.len() { for b in 0..a {
+        if v.together(a, b) { linked = true }
+        if v.matched(a, b) { framed = true }
+    } }
+    let daily = v.has_days(k)
     let n = v.series.len()
     let o = Out.new()
     o.list()
@@ -390,9 +413,10 @@ fn Viewer.buttons(mut v: Viewer) {
     o.list()
     if !many && !cut { o.str("scroll") }
     if !cut && !linked { o.str("cross") }
-    if !linked { o.str("link") }
+    if !linked && !framed { o.str("link") }
+    if !daily || (v.days.len() == 0 && v.panes.len() == 1) { o.str("match") }
     if pair(v.series, some).is_none() { o.str("contrast") }
-    if !many || cut { o.str("play") }
+    if !many || cut || v.days.len() > 0 { o.str("play") }
     if !cut { o.str("thick") }
     if cut || !(v.panes[k].pic is .Some(p) && p.overlays > 0) { o.str("marks") }
     if cut { o.str("save") }
@@ -406,9 +430,10 @@ fn Viewer.buttons(mut v: Viewer) {
         if n > 2 { o.str("4") }
         if n > 4 { o.str("6") }
         if solid { o.str("planes") }
+        if daily { o.str("days") }
     }
     o.end()
-    o.str(if cut { "planes" } else { "${v.panes.len()}" })
+    o.str(if cut { "planes" } else if v.days.len() > 0 { "days" } else { "${v.panes.len()}" })
     o.end()
     if o.text.view_of().eq(v.bar.view_of()) { return }
     v.bar = o.text.clone()
@@ -432,12 +457,14 @@ fn Viewer.list(mut v: Viewer) {
         }
     }
     v.out.end()
-    v.out.str(v.doubt())
+    v.out.str(if v.vouched.len() > 0 { "${v.vouched_name()}Taken as one patient, on your word. Press to take it back." } else { v.doubt() })
+    v.out.yes(v.vouched.len() > 0)
     v.out.end()
 }
 
 /// Lines and texts over a place: crossing point, where the chosen slice passes, measurements.
 fn Viewer.lines(mut v: Viewer, k: u64) {
+    if v.panes[k].fresh { return }
     let s = std.bytes.Bytes.new()
     let dpr = v.panes[k].dpr
     let w = v.panes[k].w / dpr
@@ -504,6 +531,16 @@ fn Viewer.lines(mut v: Viewer, k: u64) {
         let x = std.num.min(std.num.max(low.0 / dpr + 10.0, 6.0), std.num.max(w - t.len().to_f64() * 8.5, 6.0))
         s.push_str("<text x=\"${fixed(x, 2)}\" y=\"${fixed(std.num.min(low.1 / dpr + 22.0, h - 8.0), 2)}\">$t</text>")
     }
+    if v.tool is .Match && v.panes[k].pic.is_some() && v.panes[k].stack is .Some(i) {
+        if v.spots((i, v.panes[k].shown)) is .Some(j) {
+            for q in 0..v.spotted[j].n {
+                let a = v.panes[k].to_screen(v.grid, v.spotted[j].p[q].0, v.spotted[j].p[q].1)
+                let x = fixed(a.0 / dpr, 2)
+                let y = fixed(a.1 / dpr, 2)
+                s.push_str("<path class=\"spot\" d=\"M$x ${y}m-14 0h9m10 0h9m-14 -14v9m0 10v9\"/><circle class=\"spot\" cx=\"$x\" cy=\"$y\" r=\"9\"/>")
+            }
+        }
+    }
     let text = s.to_str() catch { _ => "" }
     let size = "0 0 ${fixed(w, 2)} ${fixed(h, 2)}"
     let all = "$size$text"
@@ -534,6 +571,7 @@ fn Viewer.fits(v: Viewer, k: u64, top: Vec<str>, slider: bool) -> bool {
 
 /// The words in the corners of a place, and its slider.
 fn Viewer.words(mut v: Viewer, k: u64) {
+    if v.panes[k].fresh { return }
     let o = Out.new()
     o.list()
     o.str("hud")
@@ -544,12 +582,16 @@ fn Viewer.words(mut v: Viewer, k: u64) {
     let ct = false
     let i: Option<u64> = if cut.is_some() { .Some(v.solid) } else { v.stack(k) }
     if i is .Some(s) {
-        many = many || v.series[s].count > 1
+        many = many || v.series[s].count > 1 || v.days.len() > 0
         ct = if cut.is_some() { v.series[s].hu } else { v.panes[k].pic is .Some(p) && p.hu }
     }
     if v.panes[k].pic is .Some(p) {
         let s = i ?? 0
-        let who = v.whose(s)
+        // Over films that are compared also the age: 31 years over a newborn's chest says that the file names the mother. Beside a birth date
+        // only an age that does not go with it, and that wherever a name stands.
+        let whose = v.whose(s)
+        let aged = if v.hide { "" } else if !whose.contains(", born ") && (v.days.len() > 0 || v.panes[k].warp.is_some()) { v.series[s].old(v.panes[k].shown) } else if whose != "" { v.series[s].at_odds(v.panes[k].shown) } else { "" }
+        let who = joined([whose, aged], ", ")
         let several = v.people.len() > 1
         let tl: Vec<str> = []
         if cut is .Some(a) {
@@ -582,6 +624,7 @@ fn Viewer.words(mut v: Viewer, k: u64) {
                 if p.agent() != "" { tl.push("Contrast: ${p.agent()}") }
             }
         }
+        tl.push(v.match_words(k))
         // A mirrored film looks like a normal one, so say it.
         if v.panes[k].flip { tl.push("MIRRORED") }
         if cut.is_none() && v.series[s].gaps { tl.push("Slices are missing or unevenly spaced") }
@@ -594,7 +637,7 @@ fn Viewer.words(mut v: Viewer, k: u64) {
         let light = if w.table > 0 { "Table" } else { "C ${read(w.center)}  W ${read(w.width)}" }
         // In a very small plane the corners would lie over each other: keep the name and the depth.
         let tiny = cut.is_some() && (v.panes[k].w / v.panes[k].dpr < 190.0 || v.panes[k].h / v.panes[k].dpr < 130.0) || !v.fits(k, tl, many)
-        let bl = if tiny { "" } else { "$light\n${fixed(v.panes[k].zoom(v.grid) * 100.0 / full, 0)}%" }
+        let bl = if tiny { "" } else { "$light\n${fixed(v.panes[k].own_zoom(v.grid) * 100.0 / full, 0)}%" }
         let br: Vec<str> = []
         if v.panes[k].real is .Some(x) && v.stamp(k) == v.panes[k].read_at { br.push(if ct { "${read(x)} HU" } else { read(x) }) }
         // Which side of the patient is up and to the right, as turned and mirrored now.
@@ -605,9 +648,17 @@ fn Viewer.words(mut v: Viewer, k: u64) {
             r = bloodicom.sides(e.0)
             d = bloodicom.sides(e.1)
             br.push("${read(v.depth(a))} mm")
+        } else if v.days.len() > 0 {
+            br.push("${v.nth_day() + 1} / ${v.days.len()}")
         } else if many {
             br.push("${v.panes[k].shown + 1} / ${v.series[s].count}")
         }
+        // A film that lies on its side is set upright by its spots.
+        if v.panes[k].warp is .Some(w) { for _ in 0..(whole(w.tilt() / 90.0).to_i64() & 3) {
+            let t = bloodicom.across(d)
+            d = r
+            r = t
+        } }
         if v.panes[k].flip { r = bloodicom.across(r) }
         for _ in 0..v.panes[k].rot {
             let t = bloodicom.across(d)
@@ -634,30 +685,20 @@ fn Viewer.words(mut v: Viewer, k: u64) {
                 o.end()
             } else { o.none() }
         } else if many {
-            o.list()
-            o.int(0)
-            o.int(v.series[s].count - 1)
-            o.int(1)
-            o.int(v.panes[k].index)
-            o.end()
+            v.slider(k, mut o)
         } else { o.none() }
     } else {
         o.list()
         let bad = v.panes[k].broken != "" && i.is_some()
         many = many && bad
-        o.str(if bad { v.panes[k].broken.clone() } else if v.series.len() > 0 && i.is_none() { "Choose a series for this place." } else { "" })
+        o.str(if bad { joined([v.whose(i ?? 0), v.on_day((i ?? 0, v.panes[k].index)), v.panes[k].broken.clone()], "\n") } else if v.series.len() > 0 && i.is_none() { "Choose a series for this place." } else { "" })
         o.str("")
-        o.str(if many { "${v.panes[k].index + 1} / ${v.series[i ?? 0].count}" } else { "" })
+        o.str(if !many { "" } else if v.days.len() > 0 { "${v.nth_day() + 1} / ${v.days.len()}" } else { "${v.panes[k].index + 1} / ${v.series[i ?? 0].count}" })
         o.str("")
         o.str("")
         o.end()
         if many {
-            o.list()
-            o.int(0)
-            o.int(v.series[i ?? 0].count - 1)
-            o.int(1)
-            o.int(v.panes[k].index)
-            o.end()
+            v.slider(k, mut o)
         } else { o.none() }
     }
     o.yes(many)
@@ -667,6 +708,16 @@ fn Viewer.words(mut v: Viewer, k: u64) {
     if o.floats.len() == 0 && o.text.view_of().eq(v.panes[k].hud.view_of()) { return }
     v.panes[k].hud = o.text.clone()
     v.out.join(o)
+}
+
+/// The slider goes through slices, or through days.
+fn Viewer.slider(v: Viewer, k: u64, mut o: Out) {
+    o.list()
+    o.int(0)
+    o.int((if v.days.len() > 0 { v.days.len() } else { v.series[v.panes[k].stack ?? 0].count }) - 1)
+    o.int(1)
+    o.int(if v.days.len() > 0 { v.nth_day() } else { v.panes[k].index })
+    o.end()
 }
 
 // ---- Which place, which slice ----
@@ -708,19 +759,28 @@ fn Viewer.ask(mut v: Viewer, k: u64) {
     let .Some(s) = v.panes[k].stack else { return }
     v.ticket += 1
     v.panes[k].ticket = v.ticket
-    v.panes[k].asked = v.panes[k].index
+    if v.panes[k].coming is .Some(f) {
+        v.panes[k].from = f.0
+        v.panes[k].asked = f.1
+    } else {
+        v.panes[k].from = s
+        v.panes[k].asked = v.panes[k].index
+    }
     v.out.list()
     v.out.str("show")
     v.out.int(k)
     v.out.int(v.ticket)
-    v.out.int(v.series[s].src)
-    v.out.int(v.panes[k].index)
+    v.out.int(v.series[v.panes[k].from].src)
+    v.out.int(v.panes[k].asked)
     v.out.end()
 }
 
 /// Put slice `i` of a series into a place.
 fn Viewer.open(mut v: Viewer, k: u64, s: u64, i: u64) {
+    v.let_go(k)
+    v.panes[k].coming = .None
     if v.panes[k].stack != .Some(s) {
+        v.panes[k].fresh = false
         v.panes[k].stack = .Some(s)
         v.panes[k].voi = .None
         v.panes[k].inv = false
@@ -734,6 +794,8 @@ fn Viewer.open(mut v: Viewer, k: u64, s: u64, i: u64) {
         v.panes[k].pic = .None
         v.panes[k].broken = ""
         v.panes[k].real = .None
+        v.panes[k].warp = .None
+        v.panes[k].last = .None
         v.panes[k].reset()
         v.paint(k)
         v.words(k)
@@ -747,12 +809,17 @@ fn Viewer.open(mut v: Viewer, k: u64, s: u64, i: u64) {
 fn Viewer.go(mut v: Viewer, k: u64, i: i64) {
     let .Some(s) = v.panes[k].stack else { return }
     let n = std.num.clamp(i, 0, v.series[s].count.to_i64() - 1).to_u64()
-    if n == v.panes[k].index { return }
+    if n == v.panes[k].index && v.panes[k].coming.is_none() { return }
+    v.panes[k].coming = .None
     v.panes[k].index = n
     if v.panes[k].ticket == 0 { v.ask(k) }
 }
 
 fn Viewer.seek(mut v: Viewer, k: u64, i: i64) {
+    if v.days.len() > 0 {
+        v.day_to(i)
+        return
+    }
     v.go(k, i)
     v.panes[k].off = false
     v.follow(k, false)
@@ -786,19 +853,24 @@ fn Viewer.step(mut v: Viewer, k: u64, n: i64) {
         v.along(a, v.depth(a) + n.to_f64() * mm)
         return
     }
-    v.seek(k, v.panes[k].index.to_i64() + n)
+    v.seek(k, (if v.days.len() > 0 { v.nth_day() } else { v.panes[k].index }).to_i64() + n)
 }
 
 fn Viewer.not_shown(mut v: Viewer, k: u64, why: str) {
+    if v.panes[k].stack.is_some() && (v.panes[k].stack != .Some(v.panes[k].from) || v.days.len() > 0) {
+        v.turn_to(k, v.panes[k].from, v.panes[k].asked)
+        v.panes[k].fresh = false
+        v.wipe(k)
+    }
     // The last slice must not stay on show under this one's number.
     v.panes[k].pic = .None
     v.panes[k].shown = v.panes[k].asked
     v.panes[k].broken = why.clone()
     v.panes[k].real = .None
-    let alone = v.panes.len() == 1 && v.panes[k].stack is .Some(s) && v.series[s].count == 1
+    let alone = v.panes.len() == 1 && v.days.len() == 0 && v.panes[k].stack is .Some(s) && v.series[s].count == 1
     if alone { v.say(why, true) } else { v.hint() }
     v.paint(k)
-    if v.panes[k].index != v.panes[k].asked {
+    if v.panes[k].coming.is_some() || v.panes[k].index != v.panes[k].asked {
         v.ask(k)
         return
     }
@@ -827,6 +899,12 @@ fn Viewer.shown(mut v: Viewer, k: u64, ticket: u64, nums: [f64], rest: [u8]) {
         v.not_shown(k, "The picture could not be read.")
         return
     }
+    if v.panes[k].stack.is_some() && (v.panes[k].stack != .Some(v.panes[k].from) || v.days.len() > 0) { v.turn_to(k, v.panes[k].from, i) }
+    // What was wished for is here, however it came: or it would be asked for again without end.
+    if v.panes[k].coming == .Some((v.panes[k].from, i)) {
+        v.panes[k].coming = .None
+        v.panes[k].index = i
+    }
     // Films that lie nowhere in the body are pictures of their own, each with its own brightness until the user sets one.
     // Slices of one body share the first one's, so that they can be compared.
     let s = v.panes[k].stack ?? 0
@@ -848,13 +926,22 @@ fn Viewer.shown(mut v: Viewer, k: u64, ticket: u64, nums: [f64], rest: [u8]) {
         }
     }
     v.panes[k].real = .None
+    // Until this one is drawn the last one is on the screen, and its words and lines stay with it.
+    if v.panes[k].pic.is_some() && v.panes[k].shown != i {
+        v.panes[k].fresh = true
+        v.let_go(k)
+    }
+    // One in between that is still being drawn must not be put up now: the words on the screen are of the one before it.
+    if v.panes[k].fresh { v.out.order_at("late", k) }
     v.panes[k].pic = .Some(got)
     v.panes[k].broken = ""
     v.panes[k].shown = i
     if k == v.active && v.menu == .Some(.Presets) && v.offers_others() { v.close_menu() }
     v.hint()
     v.paint(k)
-    if v.panes[k].index != i {
+    if v.panes[k].coming.is_some() || v.panes[k].index != i {
+        // This one is drawn before the next is fetched, or nothing would be seen to move while scrolling fast.
+        v.repaint()
         v.ask(k)
         return
     }
@@ -887,6 +974,7 @@ fn Viewer.settled(mut v: Viewer) {
     match what {
         .Nothing => {},
         .Laid { k } => {
+            v.align()
             v.focus(k, false)
             let many = false
             if v.stack(k) is .Some(s) {
@@ -895,14 +983,24 @@ fn Viewer.settled(mut v: Viewer) {
             }
             v.settle()
             if (v.tool is .Cross && v.panes.len() == 1) || (v.tool is .Light && many) { v.tool = .Scroll }
+            // Day by day begins with the spots, until two films have them. A single film has no use for the tool.
+            if v.days.len() > 0 {
+                if !v.warped { v.tool = .Match }
+            } else if v.tool is .Match && (v.panes.len() == 1 || !v.has_days(k)) { v.tool = .Light }
             v.marked()
             v.buttons()
             v.details()
         },
         .Picked { k } => {
+            v.align()
             if v.panes.len() > 1 && v.link {
                 for q in 0..v.panes.len() {
-                    if q == k || v.panes[q].pic.is_none() || !v.together(k, q) { continue }
+                    if q == k || v.panes[q].pic.is_none() { continue }
+                    if v.matched(k, q) {
+                        v.tow(q)
+                        break
+                    }
+                    if !v.together(k, q) { continue }
                     if v.point is .Some(p) { if v.stack(k) is .Some(s) { v.panes[k].off = v.series[s].nearest(p).1 } }
                     if v.fitted { v.settle() } else { v.like(k, q) }
                     break
@@ -958,6 +1056,7 @@ fn Viewer.like(mut v: Viewer, k: u64, q: u64) {
 /// After place `k` moved, take the linked ones along: to its slice, or (`view`) to its zoom and shift.
 fn Viewer.follow(mut v: Viewer, k: u64, view: bool) {
     if v.panes[k].axis.is_some() { return }
+    if view { v.tow(k) }
     let .Some(s) = v.panes[k].stack else { return }
     if !v.series[s].placed { return }
     if !view {
@@ -967,6 +1066,8 @@ fn Viewer.follow(mut v: Viewer, k: u64, view: bool) {
         let old: Option<[f64; 3]> = if v.space == v.series[s].space { v.point } else { .None }
         let p = at
         if old is .Some(o) {
+            // The slice that shows while the planes are built is the one next to the crossing point, which stays.
+            if v.building.is_some() && v.series[s].nearest(o).0 == i { return }
             p = add(o, n, bloodicom.dot(add(at, o, -1.0), n))
         } else { p = v.series[s].body(i, v.series[s].w.to_f64() / 2.0, v.series[s].h.to_f64() / 2.0) }
         v.point = .Some(p)
@@ -998,7 +1099,7 @@ fn Viewer.settle(mut v: Viewer) {
     if v.cutting() || v.panes[v.active].pic.is_none() || v.panes.len() < 2 { return }
     if v.fitted {
         for k in 0..v.panes.len() {
-            if k != v.active && !(v.link && v.together(k, v.active)) { continue }
+            if k != v.active && !(v.link && (v.together(k, v.active) || v.matched(k, v.active))) { continue }
             v.panes[k].z = 0.0
             v.panes[k].x = 0.0
             v.panes[k].y = 0.0
@@ -1007,7 +1108,7 @@ fn Viewer.settle(mut v: Viewer) {
     if v.link { v.follow(v.active, true) }
 }
 
-/// Lay out 1, 2, 4 or 6 series side by side, or one in three planes.
+/// Lay out 1, 2, 4 or 6 series side by side, one in three planes, or a patient's films day by day in one place.
 fn Viewer.arrange(mut v: Viewer, n0: u64, lead: Option<u64>, given: Option<Vec<u64>>) {
     if v.looks.len() == 0 { return }
     let n = n0
@@ -1026,9 +1127,18 @@ fn Viewer.arrange(mut v: Viewer, n0: u64, lead: Option<u64>, given: Option<Vec<u
         }
         n = 1
     }
+    let days: Vec<(u64, u64)> = []
+    if n == DAYS {
+        days = v.ask_days(if v.film_in(v.active) is .Some(f) && f.0 == id { f } else { (id, 0u64) })
+        if days.len() < 2 { return }
+        n = 1
+    }
     let list: Vec<u64> = []
+    let mates: Vec<(u64, u64)> = if n == 2 && given.is_none() && (v.panes.len() != 2 || was) { v.two_days(if v.film_in(v.active) is .Some(f) && f.0 == id { f } else { (id, 0u64) }) } else { [] }
     if given is .Some(g) {
         list = g.clone()
+    } else if mates.len() == 2 {
+        for m in mates { list.push(m.0) }
     } else if n == 1 {
         list = [id]
     } else if !was && v.panes.len() == n && lead.is_none() {
@@ -1037,14 +1147,19 @@ fn Viewer.arrange(mut v: Viewer, n0: u64, lead: Option<u64>, given: Option<Vec<u
         list = beside(v.series, n, id, false)
     }
     if n == 2 && list.len() == 1 { list.push(id) }
+    let here = v.film_in(v.active)
     // A series that changes its place stays on the film that was on show, the chosen place's first.
     let seen: Vec<(u64, u64)> = []
     if !was {
         if v.stack(v.active) is .Some(s) { seen.push((s, v.panes[v.active].index)) }
         for p in v.panes { if p.stack is .Some(s) { seen.push((s, p.index)) } }
     }
+    // From the planes to the slice that the crossing point is in, turned as it was before.
+    let cut: Option<(u64, u64)> = if was && v.point is .Some(p) { .Some((v.solid, v.series[v.solid].nearest(p).0)) } else { .None }
+    let turns: Vec<(u64, u64, bool)> = if was && v.home is .Some(h) { h.turns.clone() } else { [] }
     v.solid_off()
     v.fitted = true
+    v.days = days
     v.layout(n)
     let k: u64 = 0
     for i in 0..n {
@@ -1058,15 +1173,176 @@ fn Viewer.arrange(mut v: Viewer, n0: u64, lead: Option<u64>, given: Option<Vec<u
             continue
         }
         let s = list[i]
-        if s == id && (i == 0 || list[k] != id) { k = i }
+        if s == id && (i == 0 || list[k] != id || (mates.len() == 2 && here == .Some(mates[i]))) { k = i }
         let at = v.start(s)
         for q in 0..seen.len() { if seen[seen.len() - 1 - q].0 == s { at = seen[seen.len() - 1 - q].1 } }
         if n > 1 && v.panes[i].stack == .Some(s) { at = v.panes[i].index }
+        if mates.len() == 2 { at = mates[i].1 }
+        if cut is .Some(c) && c.0 == s { at = c.1 }
         v.panes[i].reset()
         v.panes[i].off = false
         v.open(i, s, at)
+        for t in turns { if t.0 == s {
+            v.panes[i].rot = t.1
+            v.panes[i].flip = t.2
+        } }
     }
     v.after = .Laid { k }
+}
+
+// One rule for the user's word: it holds for the films that the question named, and for no other. The question is always about the
+// patient on show, names each film, and only its own button answers it. A film that is added later is not in it until it is asked for,
+// even if it lies under the same name and number: a record that holds the films of a baby and of its mother can hold a twin's too.
+
+/// The films to go through day by day. Where the files leave it open whose others are, the user is asked.
+fn Viewer.ask_days(mut v: Viewer, f: (u64, u64)) -> Vec<(u64, u64)> {
+    let sure = v.dated(f, false)
+    if v.dated(f, true).len() == sure.len() { return sure }
+    // Films from the other side are asked for in one go.
+    let all = v.films_of(f, true)
+    let ids: Vec<f64> = []
+    // Films under one name, number, birth date and sex in one line, with their days. An age that does not go with the birth date is said too.
+    let whose: Vec<str> = []
+    let days: Vec<Vec<(str, str)>> = []
+    for x in all {
+        if v.number(x.0, x.1) >= 0.0 { ids.push(v.number(x.0, x.1)) }
+        let who = v.who(x)
+        let k = whose.len()
+        for i in 0..whose.len() { if whose[i] == who { k = i } }
+        if k == whose.len() {
+            whose.push(who)
+            days.push([])
+        }
+        days[k].push(v.day_of(x))
+    }
+    let lines: Vec<str> = []
+    for k in 0..whose.len() {
+        let n = days[k].len()
+        // Two of one day are told apart by their times.
+        let twice = false
+        for i in 1..n { if days[k][i].0 == days[k][i - 1].0 { twice = true } }
+        let some: Vec<str> = []
+        for d in days[k] { some.push(joined([d.0.clone(), if twice { d.1.clone() } else { "" }], " ")) }
+        lines.push("${whose[k]}. ${if n > 12 { "$n films, ${days[k][0].0} to ${days[k][n - 1].0}" } else { "${if n == 1 { "Film" } else { "Films" }} of ${joined(some, ", ")}" }}")
+    }
+    let text = joined(lines, "\n\n")
+    // After a yes: which of them are new. They come first.
+    let some: Vec<str> = []
+    let on: Vec<str> = []
+    let twice = false
+    for x in all {
+        let (d, _) = v.day_of(x)
+        if on.contains(d) { twice = true }
+        on.push(d)
+    }
+    for x in all { if !v.on_word(x) {
+        let (d, t) = v.day_of(x)
+        some.push(joined([d, if twice { t } else { "" }], " "))
+    } }
+    if some.len() < all.len() && some.len() <= 12 { text = "Not in your comparison yet: ${joined(some, ", ")}\n\n$text" }
+    // Films that the files count to one patient, and that only a baby's film keeps apart: say so, or the question looks needless.
+    let kept = false
+    for x in all { for y in all { if v.series[x.0].key == v.series[y.0].key && v.series[x.0].set != v.series[x.0].key && !v.one_patient(x, y) { kept = true } } }
+    let baby = false
+    for s in v.series { if s.shows_baby() { baby = true } }
+    let why = if kept { "${if baby { "A baby's film is open" } else { "One of the open films may be a baby's" }}, and babies are often filed under the mother's name: these could be two babies." } else { "The files do not tell." }
+    v.asking = .Some((f, ids))
+    v.question("Are these ${all.len()} films of one patient? $why${if all.len() > 2 { " If only some are, open just those." } else { "" }}\n\n$text")
+    sure
+}
+
+/// A film's day in words, also of one among others of its series.
+fn Viewer.on_day(v: Viewer, f: (u64, u64)) -> str { if f.1 < v.series[f.0].each.len() { v.day_of(f).0 } else { v.series[f.0].at().words(false, false) } }
+
+/// A film's day and time, in words.
+priv fn Viewer.day_of(v: Viewer, f: (u64, u64)) -> (str, str) {
+    let d = fixed(v.order(f), 0)
+    if d.len() != 14 { return ("an unknown day", "") }
+    let t = d[8..14]
+    if t == "000000" { ("Study ${day(d[0..8].clone())}", "") } else { (day(d[0..8].clone()), clock(t.clone())) }
+}
+
+/// Name, number and birth date of a patient in full, for the question.
+priv fn Viewer.who(v: Viewer, f: (u64, u64)) -> str {
+    if v.hide { return v.whose(f.0) }
+    let x = v.series[f.0]
+    joined([if x.who != "" { x.who.clone() } else { "No name" }, if x.id != "" { "ID ${x.id}" } else { "no ID" }, if x.born != "" { "born ${day(x.born)}" } else { "" }, if x.sex == "M" { "male" } else if x.sex == "F" { "female" } else { "" }, x.at_odds(f.1)], ", ")
+}
+
+fn Viewer.question(mut v: Viewer, t: str) {
+    v.out.list()
+    v.out.str("question")
+    v.out.str(t)
+    v.out.end()
+}
+
+/// The question goes when a film is chosen that it does not name.
+priv fn Viewer.still_asked(mut v: Viewer) {
+    let .Some(q) = v.asking else { return }
+    // Nothing there yet: files are being added.
+    let .Some(now) = v.film_in(v.active) else { return }
+    if v.asks_about(q, now) { return }
+    v.question("")
+    v.asking = .None
+}
+
+priv fn Viewer.asks_about(v: Viewer, q: ((u64, u64), Vec<f64>), f: (u64, u64)) -> bool { q.1.contains(v.number(f.0, f.1)) && v.facing(f) == v.facing(q.0) }
+
+/// The user knows that the films in question are of one patient.
+fn Viewer.vouch(mut v: Viewer) {
+    let .Some(q) = std.mem.replace(mut v.asking, .None) else { return }
+    v.vouched = q.1.clone()
+    v.others = .None
+    v.list()
+    // On the film on show, or, when that has its spots, on the first that needs them. Another patient's may have been chosen just now.
+    let to = q.0
+    if v.film_in(v.active) is .Some(now) { if v.asks_about(q, now) { to = now } }
+    if v.done(to) { for x in v.dated(q.0, false) { if !v.done(x) {
+        to = x
+        break
+    } } }
+    v.show_film(DAYS, to)
+}
+
+priv fn Viewer.done(v: Viewer, f: (u64, u64)) -> bool { if v.spots(f) is .Some(j) { v.spotted[j].n == 2 } else { false } }
+
+/// Whom the word is about, where others are open too.
+priv fn Viewer.vouched_name(v: Viewer) -> str {
+    let name = ""
+    let others = false
+    for i in 0..v.series.len() { if !v.on_word((i, 0u64)) { others = true } else if name == "" { name = if v.hide { v.whose(i) } else { v.series[i].who.clone() } } }
+    if others && name != "" { "$name: " } else { "" }
+}
+
+/// The user takes his word back. Spots stay with their films.
+fn Viewer.unvouch(mut v: Viewer) {
+    if v.vouched.len() == 0 { return }
+    v.vouched = []
+    v.others = .None
+    // An open question may have counted on that word.
+    if v.asking.is_some() {
+        v.asking = .None
+        v.question("")
+    }
+    v.list()
+    if v.days.len() > 0 {
+        if v.film_in(0) is .Some(f) { v.show_film(1, f) }
+    } else {
+        v.align()
+        v.marked()
+        v.buttons()
+        v.paint_all()
+    }
+}
+
+/// The film on show and the one of the day before, or after the first.
+fn Viewer.two_days(v: Viewer, f: (u64, u64)) -> Vec<(u64, u64)> {
+    let all = v.dated(f, false)
+    if all.len() < 2 { return [] }
+    let k: u64 = 0
+    for i in 0..all.len() { if all[i] == f { k = i } }
+    if k == 0 { k = 1 }
+    [all[k - 1], all[k]]
 }
 
 /// The slice to begin with: at the crossing point, in the middle, or the first.
@@ -1083,6 +1359,15 @@ fn Viewer.pick(mut v: Viewer, s: u64) {
         if v.series[s].solid { v.solid_on(s) } else { v.arrange(1, .Some(s), .None) }
         return
     }
+    if v.days.len() > 0 {
+        for i in 0..v.days.len() { if v.days[i].0 == s && (v.panes[k].stack != .Some(s) || v.panes[k].coming.is_some()) {
+            v.day_to(i.to_i64())
+            return
+        } }
+        if v.panes[k].stack == .Some(s) { return }
+        v.arrange(1, .Some(s), .None)
+        return
+    }
     if v.panes[k].stack == .Some(s) { return }
     v.no_block()
     v.stop()
@@ -1094,6 +1379,8 @@ fn Viewer.pick(mut v: Viewer, s: u64) {
 fn Viewer.solid_on(mut v: Viewer, s: u64) {
     v.stop()
     v.stay = false
+    // A page need not be told that a slider was let go.
+    v.sliding = false
     if v.building == .Some(s) { return }
     if v.cutting() && v.solid == s {
         v.no_block()
@@ -1185,8 +1472,12 @@ fn Viewer.solid_ready(mut v: Viewer, nums: [f64], rest: [u8]) {
     let was = v.cutting()
     if !was {
         let list: Vec<u64> = []
-        for p in v.panes { if p.stack is .Some(i) { list.push(i) } }
-        v.home = .Some(Home { list, n: v.panes.len(), id: s })
+        let turns: Vec<(u64, u64, bool)> = []
+        for p in v.panes { if p.stack is .Some(i) {
+            list.push(i)
+            turns.push((i, p.rot, p.flip))
+        } }
+        v.home = .Some(Home { list, n: v.panes.len(), id: s, turns })
     }
     let c = g.center()
     let size = g.size()

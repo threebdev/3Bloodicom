@@ -9,14 +9,26 @@ export type Vector = [x: number, y: number, z: number];
 export type ErrorCode =
   | 'not-dicom' | 'cut-short' | 'too-deep' | 'too-many-elements' | 'no-picture' | 'bad-size' | 'bad-compression'
   | 'unsupported-compression' | 'unsupported-pixels' | 'no-such-frame' | 'size-mismatch' | 'no-such-tag' | 'bad-value'
-  | 'locked-tag' | 'not-allowed' | 'not-a-volume' | 'character-set' | 'no-memory' | 'needs-load' | 'released' | 'hidden-marks' | 'engine';
+  | 'locked-tag' | 'not-allowed' | 'not-a-volume' | 'character-set' | 'no-memory' | 'needs-load' | 'released' | 'hidden-marks' | 'engine'
+  | 'zip-damaged' | 'zip-locked' | 'zip-unsupported' | 'zip-split' | 'zip-too-large' | 'zip-empty';
 /** The only error the library throws for a file it cannot handle. `message` is fit to show to a person. */
 export class DicomError extends Error { readonly code: ErrorCode; }
 
 /** Start the engine. `open` does this by itself; call it once before `openSync`. */
 export function load(module?: WebAssembly.Module): Promise<void>;
 /** Read a file. Pixels are decoded only when asked for. */
-export function open(source: Bytes | Blob): Promise<DicomFile>;
+export function open(source: Bytes | Blob | ZipEntry): Promise<DicomFile>;
+/** The files in a ZIP, or null when `source` is no ZIP. Reads only the ZIP's list; `open` takes each of them. */
+export function unzip(source: Bytes | Blob, name?: string): Promise<ZipEntry[] | null>;
+export interface ZipEntry {
+  /** With its folders. */
+  readonly name: string;
+  readonly size: number;
+  /** Why this one cannot be unpacked, or null. */
+  readonly error: DicomError | null;
+  /** Its bytes, unpacked and checked anew each time. */
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
 /** The same without waiting, once `load()` has finished. */
 export function openSync(bytes: Bytes): DicomFile;
 export function tagNumber(tag: Tag): number;

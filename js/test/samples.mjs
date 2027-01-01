@@ -10,6 +10,7 @@ const bytesOf = (vr, v) => {
   return E.encode(a.join('\\'));
 };
 const u32 = n => Uint8Array.of(n & 255, n >> 8 & 255, n >> 16 & 255, n >>> 24);
+import zlib from 'node:zlib';
 export const join = parts => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
 /** [[0x00100010, 'PN', 'Doe^Jane'], ...] as explicit little endian. */
 export function elements(list) {
@@ -64,4 +65,17 @@ export function ct({ count = 40, size = 128, tilt = 0, uneven = false, rough = 0
       [0x00280002, 'US', 1], [0x00280004, 'CS', 'MONOCHROME2'], [0x00280010, 'US', size], [0x00280011, 'US', size], [0x00280030, 'DS', [step, step]], [0x00280100, 'US', 16], [0x00280101, 'US', 16], [0x00280102, 'US', 15], [0x00280103, 'US', 1], [0x00281050, 'DS', '40'], [0x00281051, 'DS', '400'], [0x00281052, 'DS', '-1024'], [0x00281053, 'DS', '1'],
       [0x7FE00010, 'OW', new Uint8Array(px.buffer)]], { cls: '1.2.840.10008.5.1.4.1.1.2', sop: `2.25.${sop}${100 + i}` });
   });
+}
+/** A made-up ZIP of [name, bytes, { store, flags, method, crc, big }]. `big` writes the records for large files, `parts` marks it as split. */
+export function zip(list, { big = false, note = '', before = 0, parts = 0 } = {}) {
+  const enc = new TextEncoder(), le = (...v) => { const b = new DataView(new ArrayBuffer(v.reduce((n, [k]) => n + k, 0))); let at = 0; for (const [k, x] of v) { if (k === 2) b.setUint16(at, x, true); else if (k === 4) b.setUint32(at, x, true); else b.setBigUint64(at, BigInt(x), true); at += k; } return new Uint8Array(b.buffer); };
+  const out = [new Uint8Array(before)], dir = []; let at = 0, size = 0;
+  for (const [name, d, { store = false, flags = 0, method = store ? 0 : 8, crc = zlib.crc32(d), says = d.length } = {}] of list) {
+    const n = enc.encode(name), p = store ? d : zlib.deflateRawSync(d), local = join([le([4, 0x04034B50], [2, 20], [2, flags], [2, method], [4, 0], [4, crc], [4, p.length], [4, says], [2, n.length], [2, 5]), n, new Uint8Array(5)]); // Its own extra field differs from the list's
+    const extra = big ? le([2, 1], [2, 24], [8, says], [8, p.length], [8, at]) : new Uint8Array(0), full = 0xFFFFFFFF;
+    dir.push(join([le([4, 0x02014B50], [2, 20], [2, 20], [2, flags], [2, method], [4, 0], [4, crc], [4, big ? full : p.length], [4, big ? full : says], [2, n.length], [2, extra.length], [2, 3], [2, 0], [2, 0], [4, 0], [4, big ? full : at]), n, extra, enc.encode('abc')]));
+    out.push(local, p); at += local.length + p.length; size += dir.at(-1).length;
+  }
+  out.push(...dir); if (big) out.push(le([4, 0x06064B50], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0], [8, dir.length], [8, dir.length], [8, size], [8, at]), le([4, 0x07064B50], [4, 0], [8, at + size + before], [4, 1]));
+  out.push(le([4, 0x06054B50], [2, parts], [2, 0], [2, big ? 0xFFFF : dir.length], [2, big ? 0xFFFF : dir.length], [4, big ? 0xFFFFFFFF : size], [4, big ? 0xFFFFFFFF : at], [2, note.length]), enc.encode(note)); return join(out);
 }

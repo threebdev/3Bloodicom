@@ -2,7 +2,7 @@ namespace bloodicom_tools
 
 // Puts the JavaScript package together: a few files joined into one each, with the engine packed inside as text.
 
-const PUBLIC: str = "load, open, openSync, tagNumber, keyword, DataSet, DicomFile, DicomError, Painter, Volume, stacks, engineModule"
+const PUBLIC: str = "load, open, openSync, unzip, tagNumber, keyword, DataSet, DicomFile, DicomError, Painter, Volume, stacks, engineModule"
 const NOTICE: str = "/*! 3Bloodicom, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly), tag names from pydicom (MIT) and rules from dicom-anonymizer (BSD-3-Clause, Kitware Europe). The notices are in the file NOTICE. */\n"
 const UNPACK: str = "const unpack = async t => new Uint8Array(await new Response(new Blob([Uint8Array.from(atob(t), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());\n"
 

@@ -25,6 +25,12 @@ pub enum Bad {
     Letters
     /// Something sits in spare bits of compressed pixels.
     Hidden
+    BrokenZip
+    LockedZip
+    OtherZip
+    SplitZip
+    HugeZip
+    EmptyZip
 }
 
 /// Transfer syntaxes, by what the pixel decoder has to do.
@@ -313,22 +319,25 @@ priv fn codec_of(uid: [u8]) -> (Codec, bool, bool, bool) {
     (.Unknown, true, false, false)
 }
 
+/// Where the data begins in a file of `size` bytes that starts with `d`, at least 140 of them or all. Fails when it is no DICOM file,
+/// whatever follows.
+pub fn begins(d: [u8], size: u64) -> u64 fails { Bad } {
+    if d.len() < 16 { fail .NotDicom }
+    if d.len() >= 140 && d[128..132].eq(b"DICM") { return 132 }
+    // No preamble: accept only something that starts like a data set.
+    let g = u16_at(d, 0, false)
+    if g != 2 && g != 8 { fail .NotDicom }
+    if u16_at(d, 2, false) > 0x0100 { fail .NotDicom }
+    let n = if is_vr(d, 4) { u16_at(d, 6, false).to_u64() } else { u32_at(d, 4, false).to_u64() }
+    if n > size { fail .NotDicom }
+    0
+}
+
 /// Read the header. For a deflated file this stops after the meta group with `deflated` set;
 /// inflate from `ds_at` and call `parse_dataset` on the result.
 pub fn parse(d: [u8]) -> Doc fails { Bad } {
     let doc = Doc { els: [], frags: [] }
-    if d.len() < 16 { fail .NotDicom }
-    let at: u64 = 0
-    if d.len() >= 140 && d[128..132].eq(b"DICM") {
-        at = 132
-    } else {
-        // No preamble: accept only something that starts like a data set.
-        let g = u16_at(d, 0, false)
-        if g != 2 && g != 8 { fail .NotDicom }
-        if u16_at(d, 2, false) > 0x0100 { fail .NotDicom }
-        let n = if is_vr(d, 4) { u16_at(d, 6, false).to_u64() } else { u32_at(d, 4, false).to_u64() }
-        if n > d.len() { fail .NotDicom }
-    }
+    let at = begins(d, d.len())?
     // The meta group is always explicit little endian.
     let known = false
     while at + 8 <= d.len() && u16_at(d, at, false) == 2 {

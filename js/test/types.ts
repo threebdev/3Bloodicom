@@ -1,5 +1,5 @@
 // Only checked, never run: npx tsc --noEmit --strict --target es2022 --module nodenext js/test/types.ts
-import { open, stacks, Volume, Painter, DicomError, type DicomFile, type ErrorCode } from '../dist/index.js';
+import { open, unzip, stacks, Volume, Painter, DicomError, type DicomFile, type ErrorCode } from '../dist/index.js';
 import type { DicomViewer } from '../dist/viewer.js';
 async function use(b: ArrayBuffer, el: DicomViewer) {
   const f: DicomFile = await open(b), name: string = f.text('PatientName'), len = f.measure([0, 0], [10, 10]); if (len.mm !== null) len.mm.toFixed(1);
@@ -13,3 +13,4 @@ async function use(b: ArrayBuffer, el: DicomViewer) {
 }
 export { use };
 { const s = stacks([]); const unsure: boolean = s[0]?.unsure ?? false; const c: ErrorCode = 'hidden-marks'; void unsure; void c; }
+export async function zipped(z: Blob, v: DicomViewer) { for (const e of await unzip(z) ?? []) if (!e.error) (await open(e)).text('Modality'); await v.set({ layout: 'days', tool: 'match', match: [[1, 2], [3, 4]] }); const n: number | null | undefined = v.state?.match?.size; return n; }

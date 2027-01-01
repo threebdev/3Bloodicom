@@ -1,0 +1,163 @@
+namespace bloodicom_view
+
+// Files added to those that are open. All are sorted again as if they had been opened together, so series and slices can get other
+// numbers. What the user has done by hand is therefore held by picture: every picture has a number of its own from the worker, which
+// it keeps as long as it is open, and later ones have higher numbers.
+//
+// The user's word that films are of one patient holds on for just those. A film that is added is not in it, see `Viewer.ask_days`.
+
+struct Held {
+    /// The highest number so far: what lies above it is new.
+    top: f64
+    marks: Vec<(f64, Mark)>
+    /// Picture, whether the scale holds for its whole series, mm per unit.
+    known: Vec<(f64, bool, f64)>
+    films: Vec<(f64, Pic)>
+    spots: Vec<(f64, Spots)>
+    looks: Vec<(f64, Look)>
+    vouched: Vec<f64>
+    /// The view, the pictures in its places, and the chosen place.
+    n: u64
+    shown: Vec<f64>
+    active: u64
+    turns: Vec<(f64, u64, bool)>
+    /// The crossing point and whose body it is in; and whether a question was open.
+    point: Option<[f64; 3]>
+    space: str
+    asked: bool
+    /// Were films compared?
+    joined: bool
+}
+
+/// The number of a picture, or -1.
+fn Viewer.number(v: Viewer, s: u64, i: u64) -> f64 { if s < v.series.len() && i < v.series[s].ids.len() { v.series[s].ids[i] } else { -1.0 } }
+
+/// Where a picture is now.
+priv fn Viewer.place_of(v: Viewer, id: f64) -> Option<(u64, u64)> {
+    if id < 0.0 { return .None }
+    for s in 0..v.series.len() { for i in 0..v.series[s].ids.len() { if v.series[s].ids[i] == id { return .Some((s, i)) } } }
+    .None
+}
+
+/// Are films gone through day by day, or laid on each other?
+priv fn Viewer.compares(v: Viewer) -> bool {
+    if v.cutting() { return false }
+    if v.days.len() > 1 { return true }
+    for a in 0..v.panes.len() { for b in 0..a { if v.film_in(a) is .Some(x) && v.film_in(b) is .Some(y) { if v.matches(x, y) { return true } } } }
+    false
+}
+
+/// Before the files are sorted anew.
+fn Viewer.put_by(mut v: Viewer) {
+    if v.looks.len() == 0 { return }
+    // The brightness of the places on show is noted down as when they change to another series.
+    // The chosen place comes last: when two show one series, its brightness counts.
+    if !v.cutting() { for k in 0..v.panes.len() { v.keep_look(k) } }
+    v.keep_look(v.active)
+    // Films that lie on each other stand as they do now.
+    if !v.cutting() { for k in 0..v.panes.len() { if v.panes[k].warp.is_some() && v.film_in(k) is .Some(f) { if v.leader(f) is .Some(j) {
+        v.spotted[j].rot = v.panes[k].rot
+        v.spotted[j].flip = v.panes[k].flip
+    } } } }
+    let h = Held { top: -1.0, marks: [], known: [], films: [], spots: [], looks: [], vouched: v.vouched.clone(), n: if v.cutting() { PLANES } else if v.days.len() > 0 { DAYS } else { v.panes.len() }, shown: [], active: v.active, turns: [], point: v.point, space: v.space.clone(), asked: v.asking.is_some(), joined: v.compares() }
+    for s in v.series { for x in s.ids { if x > h.top { h.top = x } } }
+    for s in 0..v.notes.len() { for m in v.notes[s] { if m.at >= 0 { h.marks.push((v.number(s, m.at.to_u64()), m)) } } }
+    for x in v.known { h.known.push((v.number(x.0, if x.1 == ALL { 0u64 } else { x.1 }), x.1 == ALL, x.2)) }
+    for x in v.films { h.films.push((v.number(x.0, x.1), x.2.clone())) }
+    for q in v.spotted { h.spots.push((v.number(q.s, q.i), q)) }
+    for s in 0..v.looks.len() { if v.looks[s] is .Some(l) { h.looks.push((v.number(s, 0), l)) } }
+    if v.cutting() { h.shown.push(v.number(v.solid, 0)) } else { for k in 0..v.panes.len() { h.shown.push(if v.film_in(k) is .Some(f) { v.number(f.0, f.1) } else { -1.0 }) } }
+    if !v.cutting() { for k in 0..v.panes.len() { if v.film_in(k) is .Some(f) { h.turns.push((v.number(f.0, f.1), v.panes[k].rot, v.panes[k].flip)) } } }
+    v.held = .Some(h)
+}
+
+/// After they have been sorted: everything back to its picture.
+fn Viewer.give_back(mut v: Viewer, h: Held) {
+    for x in h.marks { if v.place_of(x.0) is .Some(f) {
+        let m = x.1
+        m.at = f.1.to_i64()
+        v.notes[f.0].push(m)
+    } }
+    for x in h.known { if v.place_of(x.0) is .Some(f) {
+        // The scale of one film never becomes that of others.
+        if x.1 && v.series[f.0].placed { v.known.push((f.0, ALL, x.2)) } else if x.1 {
+            for i in 0..v.series[f.0].ids.len() { if v.series[f.0].ids[i] <= h.top { v.known.push((f.0, i, x.2)) } }
+        } else if !v.series[f.0].placed { v.known.push((f.0, f.1, x.2)) }
+    } }
+    for x in h.films { if v.place_of(x.0) is .Some(f) { v.films.push((f.0, f.1, x.1.clone())) } }
+    for x in h.spots { if v.place_of(x.0) is .Some(f) {
+        let q = x.1
+        q.s = f.0
+        q.i = f.1
+        v.spotted.push(q)
+    } }
+    for x in h.looks { if v.place_of(x.0) is .Some(f) { v.looks[f.0] = .Some(x.1) } }
+    v.vouched = h.vouched.clone()
+    v.point = h.point
+    v.space = h.space.clone()
+}
+
+/// The new film to show first, the earliest of them, of those in `row` where there is one.
+priv fn Viewer.newest(v: Viewer, h: Held, row: Vec<(u64, u64)>) -> Option<(u64, u64)> {
+    for f in row { if v.number(f.0, f.1) > h.top { return .Some(f) } }
+    let best: Option<(u64, u64)> = .None
+    for s in ranked(v.series) { for i in 0..v.series[s].ids.len() {
+        if v.series[s].ids[i] <= h.top { continue }
+        let f = (s, if v.series[s].solid { v.start(s) } else { i })
+        if best is .Some(b) {
+            if !v.series[s].still() || !v.series[b.0].still() || v.order(f) >= v.order(b) { continue }
+        }
+        best = .Some(f)
+    } }
+    best
+}
+
+/// One film in one place, or among its days.
+fn Viewer.show_film(mut v: Viewer, n: u64, f: (u64, u64)) {
+    v.panes[v.active].coming = .Some(f)
+    v.arrange(n, .Some(f.0), .None)
+    // There are no days to go through.
+    if n == DAYS && v.days.len() == 0 { v.arrange(1, .Some(f.0), .None) }
+    if v.panes[0].stack == .Some(f.0) && v.panes[0].index != f.1 { v.open(0, f.0, f.1) }
+}
+
+/// The view after files were added: as it was. Where one film is looked at, it goes to a new one, and among the days only to one of the same patient.
+fn Viewer.go_on(mut v: Viewer, h: Held) {
+    let list: Vec<(u64, u64)> = []
+    for x in h.shown { if v.place_of(x) is .Some(f) { list.push(f) } }
+    let old: Option<(u64, u64)> = if h.active < h.shown.len() { v.place_of(h.shown[h.active]) } else { .None }
+    if old is .None && list.len() > 0 { old = .Some(list[0]) }
+    let row: Vec<(u64, u64)> = if h.n == DAYS && old is .Some(f) { v.dated(f, false) } else { [] }
+    let first = v.newest(h, row)
+    if old is .None { old = first }
+    let .Some(now) = old else { return }
+    if first is .None { v.flash("Nothing new was added.", false) }
+    let new = first ?? now
+    if row.len() > 1 {
+        let joins = row.contains(new)
+        v.show_film(DAYS, if joins { new } else { now })
+        if !joins && v.asking is .None { v.flash("What you added is not among these days. It is in the list.", false) }
+    } else if h.n == PLANES && v.series[now.0].solid {
+        v.arrange(PLANES, .Some(now.0), .None)
+    } else if h.n == 1 || h.n == DAYS || h.n == PLANES || list.len() == 0 {
+        // More slices of the series on show do not take the user away from his slice, nor does an open question from what it is about.
+        v.show_film(1, if h.asked || h.joined || (new.0 == now.0 && v.series[now.0].placed) { now } else { new })
+    } else {
+        // Several places keep what they had, and an empty one takes what is new.
+        let all: Vec<u64> = []
+        for f in list { all.push(f.0) }
+        if all.len() < h.n && first is .Some(f) && !all.contains(f.0) {
+            all.push(f.0)
+            list.push(f)
+        } else if first.is_some() { v.flash("What you added is in the list.", false) }
+        v.arrange(h.n, .Some(now.0), .Some(all))
+        for k in 0..std.num.min(list.len(), v.panes.len()) { if v.panes[k].index != list[k].1 { v.open(k, list[k].0, list[k].1) } }
+    }
+    // Films that were there stand as they stood.
+    for k in 0..v.panes.len() { if v.film_in(k) is .Some(f) { for x in h.turns { if x.0 == v.number(f.0, f.1) {
+        v.panes[k].rot = x.1
+        v.panes[k].flip = x.2
+    } } } }
+    // A question that was open is asked again, now with what could belong to it. So is one when what was added has closed a comparison.
+    if (h.asked || (h.joined && !v.compares())) && v.asking is .None && v.film_in(v.active) is .Some(f) { let _ = v.ask_days(f) }
+}

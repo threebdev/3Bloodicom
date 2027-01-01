@@ -6,7 +6,7 @@ equipment.
 **Files are treated as hostile.** The engine is WebAssembly made from Blood, a memory-safe language, and it is given no way
 to reach files, the network or the page. A damaged file ends in a `DicomError`; if it ever stops the engine, a fresh copy
 takes over. The tests damage files at random and expect nothing worse than an error, within seconds. A file can still ask for a lot of
-memory simply by being large: put a limit on what you accept.
+memory simply by being large: put a limit on what you accept. A file in a ZIP is never unpacked beyond the length that the ZIP gives for it, and not at all above 1.2 GB.
 
 **Nothing is sent anywhere.** The library and the viewer make no requests of their own. The viewer fetches only the
 addresses you give it.

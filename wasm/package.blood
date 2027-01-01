@@ -1,6 +1,6 @@
 Package {
     name: "bloodicom_wasm"
-    version: "0.1.1"
+    version: "0.2.0"
     deps: [Dep { name: "bloodicom", source: .Path { path: "../core" }, caps: [] }, Dep { name: "bloodicom_view", source: .Path { path: "../view" }, caps: [] }]
     ffi: Ffi { symbols: ["dcm_*"] }
 }

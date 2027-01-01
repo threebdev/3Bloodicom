@@ -1,6 +1,6 @@
 // node --test js/test/     Uses made-up files only. Build first: see README.
 import test from 'node:test'; import assert from 'node:assert/strict'; import zlib from 'node:zlib';
-import * as D from '../dist/index.js'; import { dicom, elements, xray, ct, tissue, join } from './samples.mjs';
+import * as D from '../dist/index.js'; import { dicom, elements, xray, ct, tissue, join, zip } from './samples.mjs';
 await D.load();
 const small = (extra = [], o = {}) => dicom([[0x00280002, 'US', 1], [0x00280004, 'CS', 'MONOCHROME2'], [0x00280010, 'US', 4], [0x00280011, 'US', 6], [0x00280100, 'US', 16], [0x00280101, 'US', 12], [0x00280102, 'US', 11], [0x00280103, 'US', 0], [0x7FE00010, 'OW', new Uint8Array(Uint16Array.from({ length: 24 }, (_, i) => i * 170).buffer)], ...extra], o);
 const code = c => e => e instanceof D.DicomError && e.code === c;
@@ -119,4 +119,27 @@ test('deflated files, and files that end early', async () => {
 test('releasing pixels keeps the header', async () => {
   const b = xray({ width: 200, height: 150, extra: [[0x00080080, 'LO', 'Somewhere']] }), f = await D.open(b), px = f.pixels().data, w = f.windows(); f.release(); assert.ok(f.bytes.length < 2000); assert.equal(f.text('InstitutionName'), 'Somewhere'); assert.equal(f.scale().source, 'detector'); assert.deepEqual(f.windows(), w);
   for (const go of [() => f.pixels(), () => f.toPNG(), () => f.edit({}), () => f.deidentify(), () => new D.Painter(f)]) assert.throws(go, code('released')); assert.throws(() => f.restore(xray({ width: 200, height: 151 })), code('size-mismatch')); f.restore(b); assert.deepEqual(f.pixels().data, px);
+});
+test('files in a ZIP: packed or not, with the records for large files, a remark, something before it', async () => {
+  const film = xray({ width: 200, height: 150 }), two = small(), list = [['a/film.dcm', film], ['a/', new Uint8Array(0)], ['b/zwei-ä.dcm', two, { store: true }], ['__MACOSX/a/._film.dcm', new Uint8Array(9)], ['empty', new Uint8Array(0)]];
+  for (const o of [{}, { big: true }, { note: 'a remark' }, { before: 777 }, { big: true, note: 'PK', before: 5 }]) for (const from of [b => b, b => new Blob([b])]) {
+    const z = await D.unzip(from(zip(list, o)), 'x.zip'); assert.deepEqual(z.map(e => [e.name, e.size, e.error]), [['a/film.dcm', film.length, null], ['b/zwei-ä.dcm', two.length, null]]);
+    assert.deepEqual(new Uint8Array(await z[0].arrayBuffer()), film); assert.deepEqual(new Uint8Array(await z[1].arrayBuffer()), two); assert.deepEqual((await D.open(z[0])).pixels().data, (await D.open(film)).pixels().data);
+  }
+  assert.equal(await D.unzip(film), null); const odd = film.slice(); odd.set([0x50, 0x4B, 3, 4]); assert.equal(await D.unzip(odd), null); // A DICOM file may begin with anything
+});
+test('ZIPs that cannot be opened say why', async () => {
+  const b = small(), z = zip([['a.dcm', b], ['b.dcm', b]]), one = async (o, d = b) => (await D.unzip(zip([['a.dcm', d, o], ['ok.dcm', b]])))[0];
+  for (let n = 4; n < z.length; n += 7) await assert.rejects(D.unzip(z.subarray(0, n)), code('zip-damaged'));
+  await assert.rejects(D.unzip(zip([['a.dcm', b, { flags: 1 }], ['b.dcm', b, { method: 99 }]])), code('zip-locked')); await assert.rejects(D.unzip(zip([])), code('zip-empty')); await assert.rejects(D.unzip(zip([['a/', new Uint8Array(0)]])), code('zip-empty'));
+  await assert.rejects(D.unzip(zip([['a.dcm', b]], { parts: 2 })), code('zip-split')); const first = z.slice(0, 200); first.set([0x50, 0x4B, 7, 8]); await assert.rejects(D.unzip(first), code('zip-split')); await assert.rejects(D.unzip(new Uint8Array(99), 'cut.ZIP'), code('zip-damaged'));
+  for (const [o, why] of [[{ flags: 1 }, 'zip-locked'], [{ method: 14 }, 'zip-unsupported'], [{ says: 3e9 }, 'zip-too-large']]) { const e = await one(o); assert.equal(e.error.code, why); await assert.rejects(e.arrayBuffer(), code(why)); }
+  // Wrong check sum, wrong length, and a small file that claims to be huge: nothing of them comes out.
+  for (const o of [{ crc: 1 }, { crc: 1, store: true }, { says: b.length - 1 }, { says: b.length + 1 }, { says: 1e9 }]) { const e = await one(o); await assert.rejects(async () => e.arrayBuffer(), code('zip-damaged'), JSON.stringify(o)); }
+  const bomb = await one({ says: 1000 }, new Uint8Array(3e7)), t = performance.now(); await assert.rejects(bomb.arrayBuffer(), code('zip-damaged')); assert.ok(performance.now() - t < 500);
+});
+test('a ZIP with any byte changed never hangs, and never gives a file that is not whole', async () => {
+  const b = small(), z = zip([['a.dcm', b], ['b.dcm', b, { store: true }]]), same = d => Buffer.compare(Buffer.from(d), Buffer.from(b)) === 0; let good = 0;
+  for (let i = 0; i < z.length; i++) for (const k of [0xFF, 1]) { const bad = z.slice(); bad[i] ^= k; try { for (const e of await D.unzip(bad) || []) { const d = await e.arrayBuffer(); assert.ok(same(d), `byte ${i}`); good++; } } catch (e) { assert.ok(e instanceof D.DicomError && e.code.startsWith('zip-'), `byte ${i}: ${e}`); } }
+  assert.ok(good > 0);
 });
